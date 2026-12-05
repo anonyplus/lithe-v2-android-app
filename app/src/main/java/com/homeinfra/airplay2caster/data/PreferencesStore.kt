@@ -6,9 +6,55 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.homeinfra.airplay2caster.control.MiniJson
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+
+data class SpeakerGroup(
+    val id: String,
+    val name: String,
+    val speakerIds: List<String>
+)
+
+internal fun decodeSpeakerGroups(raw: String?): List<SpeakerGroup> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return runCatching {
+        val arr = MiniJson.parse(raw) as? List<*> ?: return emptyList()
+        buildList {
+            val seenIds = HashSet<String>()
+            for (item in arr) {
+                val obj = item as? Map<*, *> ?: continue
+                val id = (obj["id"] as? String)?.trim().orEmpty()
+                val name = (obj["name"] as? String)?.trim().orEmpty()
+                if (id.isEmpty() || name.isEmpty() || !seenIds.add(id)) continue
+                val idsRaw = obj["speakerIds"] as? List<*> ?: continue
+                val memberIds = LinkedHashSet<String>()
+                for (entry in idsRaw) {
+                    val sid = (entry as? String)?.trim().orEmpty()
+                    if (sid.isNotEmpty()) memberIds.add(sid)
+                }
+                if (memberIds.isNotEmpty()) {
+                    add(SpeakerGroup(id = id, name = name, speakerIds = memberIds.toList()))
+                }
+            }
+        }
+    }.getOrDefault(emptyList())
+}
+
+internal fun encodeSpeakerGroups(groups: List<SpeakerGroup>): String {
+    val payload = groups.mapNotNull { group ->
+        val name = group.name.trim()
+        val id = group.id.trim()
+        val members = group.speakerIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (id.isEmpty() || name.isEmpty() || members.isEmpty()) {
+            null
+        } else {
+            mapOf("id" to id, "name" to name, "speakerIds" to members)
+        }
+    }
+    return MiniJson.stringify(payload)
+}
 
 private val Context.dataStore by preferencesDataStore(name = "airplay2_caster_prefs")
 
@@ -97,5 +143,14 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun clearSpeakerdAdminToken(deviceId: String) {
         context.dataStore.edit { it.remove(stringPreferencesKey("speakerd_admin_token_$deviceId")) }
+    }
+
+    fun observeSpeakerGroups(): Flow<List<SpeakerGroup>> =
+        context.dataStore.data.map { decodeSpeakerGroups(it[stringPreferencesKey("speaker_groups_json")]) }
+
+    suspend fun saveSpeakerGroups(groups: List<SpeakerGroup>) {
+        context.dataStore.edit {
+            it[stringPreferencesKey("speaker_groups_json")] = encodeSpeakerGroups(groups)
+        }
     }
 }

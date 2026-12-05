@@ -10,6 +10,7 @@ import com.homeinfra.airplay2caster.control.SpeakerControlConstants
 import com.homeinfra.airplay2caster.control.SpeakerFullState
 import com.homeinfra.airplay2caster.control.buildHaEntityUniqueIds
 import com.homeinfra.airplay2caster.data.PreferencesStore
+import com.homeinfra.airplay2caster.data.SpeakerGroup
 import com.homeinfra.airplay2caster.discovery.ConnectionState
 import com.homeinfra.airplay2caster.discovery.MdnsDiscoveryManager
 import com.homeinfra.airplay2caster.discovery.SpeakerDevice
@@ -43,6 +44,7 @@ import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
+import java.util.UUID
 
 class CastViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -51,9 +53,12 @@ class CastViewModel(application: Application) : AndroidViewModel(application) {
     private val pttStreamer = Aes67PttStreamer(application.applicationContext)
     private val castAdmission = Mutex()
 
-    private val _pendingConnectDevice = MutableStateFlow<SpeakerDevice?>(null)
+    private val _pendingConnectDevices = MutableStateFlow<List<SpeakerDevice>>(emptyList())
     private val _pinPromptDevice = MutableStateFlow<SpeakerDevice?>(null)
     val pinPromptDevice: StateFlow<SpeakerDevice?> = _pinPromptDevice.asStateFlow()
+
+    val speakerGroups: StateFlow<List<SpeakerGroup>> = prefs.observeSpeakerGroups()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _localVolumes = MutableStateFlow<Map<String, Float>>(emptyMap())
     private val _localTrims = MutableStateFlow<Map<String, Int>>(emptyMap())
@@ -150,29 +155,78 @@ class CastViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (!hasActiveProjection.value) {
-            if (_pendingConnectDevice.value != null) return
-            _pendingConnectDevice.value = device
+            if (_pendingConnectDevices.value.isNotEmpty()) return
+            _pendingConnectDevices.value = listOf(device)
             requestProjection()
         } else {
             connectWithStoredPin(device)
         }
     }
 
+    fun toggleGroupCast(group: SpeakerGroup, requestProjection: () -> Unit) {
+        val currentSpeakers = speakers.value
+        val members = group.speakerIds.mapNotNull { id -> currentSpeakers.firstOrNull { it.id == id } }
+        if (members.isEmpty()) {
+            Toast.makeText(getApplication(), "No speakers in \"${group.name}\" are currently online", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val allSending = members.all { it.state.isSending() }
+        if (allSending) {
+            members.forEach { dev ->
+                val sameHostIds = currentSpeakers.filter { it.host == dev.host }.map { it.id }
+                CastOrchestrator.disconnectSpeaker(dev.id)
+                sameHostIds.forEach { CastOrchestrator.disconnectSpeaker(it) }
+            }
+            if (!CastOrchestrator.hasActiveWorkers) stopAll()
+            return
+        }
+        val toConnect = members.filter { it.state == ConnectionState.DISCONNECTED || it.state == ConnectionState.ERROR }
+        toConnect.filter { it.state == ConnectionState.ERROR }.forEach { CastOrchestrator.disconnectSpeaker(it.id) }
+        if (toConnect.isEmpty()) return
+        if (!hasActiveProjection.value) {
+            if (_pendingConnectDevices.value.isNotEmpty()) return
+            _pendingConnectDevices.value = toConnect
+            requestProjection()
+        } else {
+            toConnect.forEach { connectWithStoredPin(it) }
+        }
+    }
+
+    fun saveSpeakerGroup(id: String?, name: String, speakerIds: List<String>) {
+        val cleanName = name.trim()
+        val cleanMembers = speakerIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanName.isEmpty() || cleanMembers.isEmpty()) return
+        viewModelScope.launch {
+            val current = speakerGroups.value.toMutableList()
+            val groupId = id?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+            val updated = SpeakerGroup(id = groupId, name = cleanName, speakerIds = cleanMembers)
+            val idx = current.indexOfFirst { it.id == groupId }
+            if (idx >= 0) current[idx] = updated else current += updated
+            prefs.saveSpeakerGroups(current)
+        }
+    }
+
+    fun deleteSpeakerGroup(id: String) {
+        viewModelScope.launch {
+            prefs.saveSpeakerGroups(speakerGroups.value.filterNot { it.id == id })
+        }
+    }
+
     fun onProjectionGranted(resultCode: Int, data: Intent) {
         CastService.startProjection(getApplication(), resultCode, data)
-        val pending = _pendingConnectDevice.value
-        _pendingConnectDevice.value = null
-        if (pending != null) {
+        val pending = _pendingConnectDevices.value
+        _pendingConnectDevices.value = emptyList()
+        if (pending.isNotEmpty()) {
             viewModelScope.launch {
                 if (kotlinx.coroutines.withTimeoutOrNull(5_000) { hasActiveProjection.first { it } } == true) {
-                    connectWithStoredPin(pending)
+                    pending.forEach { connectWithStoredPin(it) }
                 }
             }
         }
     }
 
     fun onProjectionDenied() {
-        _pendingConnectDevice.value = null
+        _pendingConnectDevices.value = emptyList()
     }
 
     private fun connectWithStoredPin(device: SpeakerDevice) {

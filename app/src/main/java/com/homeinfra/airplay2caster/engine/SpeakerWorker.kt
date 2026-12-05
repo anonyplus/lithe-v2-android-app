@@ -379,7 +379,9 @@ class SpeakerWorker(
                     client.getInfo()
                     client.pairAndUpgradeControlChannel(pin = pin, transient = pin == "3939")
                     val setup = client.setupNtpAndRealtimeAudio(localTimingPort, localControlPort)
-                    client.setVolumeDb(volumeToDb(initialVolume))
+                    if (device.speakerdPort == null) {
+                        client.setVolumeDb(volumeToDb(initialVolume))
+                    }
                     client.record()
                     return SessionPorts(
                         audioPort = setup.serverAudioDataPort,
@@ -425,7 +427,9 @@ class SpeakerWorker(
             try {
                 val raop = RaopSession(device.host, raopPort).also { raopSession = it }
                 val ports = raop.start(localControlPort, localTimingPort, pairPin = pin)
-                raop.setVolumeDb(volumeToDb(initialVolume))
+                if (device.speakerdPort == null) {
+                    raop.setVolumeDb(volumeToDb(initialVolume))
+                }
                 return SessionPorts(ports.audioPort, ports.controlPort, null, codecType = 2)
             } catch (exc: Exception) {
                 val errText = exc.message?.takeIf { it.isNotBlank() } ?: exc.javaClass.simpleName

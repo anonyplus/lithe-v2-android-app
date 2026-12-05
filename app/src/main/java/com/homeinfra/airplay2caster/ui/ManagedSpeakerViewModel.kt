@@ -15,6 +15,9 @@ import com.homeinfra.airplay2caster.discovery.SpeakerDevice
 import com.homeinfra.airplay2caster.intercom.Aes67PttStreamer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -48,6 +51,10 @@ class ManagedSpeakerViewModel(app: Application) : AndroidViewModel(app) {
     private val locks = ConcurrentHashMap<String, Mutex>()
     private val _rooms = MutableStateFlow<Map<String, ManagementState>>(emptyMap())
     val rooms = _rooms.asStateFlow()
+    private val _batchPairingBusy = MutableStateFlow(false)
+    val batchPairingBusy = _batchPairingBusy.asStateFlow()
+    private val _batchPairingStatus = MutableStateFlow<String?>(null)
+    val batchPairingStatus = _batchPairingStatus.asStateFlow()
     private val pttStreamer = Aes67PttStreamer(app.applicationContext)
     private var activePttRoomId: String? = null
     val micSensitivity = prefs.micSensitivity
@@ -235,6 +242,57 @@ class ManagedSpeakerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun pair(device: SpeakerDevice, pin: String) = action(device, "Pairing with speaker...") { ep ->
+        pairInternal(device, ep, pin)
+        "Paired with speaker"
+    }
+
+    fun clearBatchPairingStatus() {
+        _batchPairingStatus.value = null
+    }
+
+    fun pairMultiple(devices: List<SpeakerDevice>, pin: String) {
+        val cleanPin = pin.trim()
+        val targets = devices.distinctBy { it.id }
+        if (targets.isEmpty() || cleanPin.length != 8 || _batchPairingBusy.value) return
+        _batchPairingBusy.value = true
+        _batchPairingStatus.value = "Pairing ${targets.size} speaker(s)..."
+        viewModelScope.launch {
+            try {
+                val results = coroutineScope {
+                    targets.map { dev ->
+                        async {
+                            runCatching {
+                                locks.computeIfAbsent(dev.id) { Mutex() }.withLock {
+                                    update(dev.id) { it.copy(busy = true, notice = "Pairing...", error = null) }
+                                    try {
+                                        val ep = endpoint(dev)
+                                        pairInternal(dev, ep, cleanPin)
+                                        update(dev.id) { it.copy(notice = "Paired with speaker", error = null) }
+                                    } finally {
+                                        update(dev.id) { it.copy(busy = false) }
+                                    }
+                                }
+                            }.fold(
+                                onSuccess = { "${dev.name}: Paired" },
+                                onFailure = { err ->
+                                    if (err is CancellationException) throw err
+                                    val msg = friendlyPairingError(err, dev.host)
+                                    update(dev.id) { it.copy(notice = null, error = msg) }
+                                    "${dev.name}: $msg"
+                                }
+                            )
+                        }
+                    }.awaitAll()
+                }
+                val okCount = results.count { it.endsWith(": Paired") }
+                _batchPairingStatus.value = "Paired $okCount of ${targets.size}:\n" + results.joinToString("\n")
+            } finally {
+                _batchPairingBusy.value = false
+            }
+        }
+    }
+
+    private suspend fun pairInternal(device: SpeakerDevice, ep: Endpoint, pin: String) {
         val savedFingerprint = prefs.observeManagementPinning(ep.identity).first()
         if (savedFingerprint != null && savedFingerprint != ep.fingerprint) {
             // Entering the 8-digit Management PIN explicitly authorizes trusting a regenerated speaker certificate.
@@ -251,15 +309,28 @@ class ManagedSpeakerViewModel(app: Application) : AndroidViewModel(app) {
                     clientName = "Android",
                     expectedFingerprint = ep.fingerprint
                 )
-            } catch (e: java.net.SocketTimeoutException) {
-                throw IllegalStateException("Speaker pairing timed out on ${device.host}; check Wi-Fi signal and retry PIN", e)
+            } catch (e: Throwable) {
+                throw IllegalStateException(friendlyPairingError(e, device.host), e)
             }
         }
         check(result.deviceId == ep.identity) { "Speaker identity does not match discovery" }
         prefs.saveManagementCredential(ep.identity, ep.fingerprint, result.token)
         update(device.id) { it.copy(paired = true, online = true, error = null) }
         read(device, ep, result.token)
-        "Paired with speaker"
+    }
+
+    private fun friendlyPairingError(error: Throwable, host: String): String {
+        val msg = error.message.orEmpty()
+        return when {
+            error is java.net.SocketTimeoutException || error.cause is java.net.SocketTimeoutException ->
+                "Timed out on $host — check Wi-Fi signal and retry"
+            msg.contains("429") || msg.contains("cooldown", ignoreCase = true) ->
+                "Too many wrong PIN attempts — wait 60s and retry"
+            msg.contains("403") || msg.contains("proof", ignoreCase = true) ->
+                "Wrong 8-digit Management PIN"
+            msg.isNotBlank() -> msg.take(140)
+            else -> "Pairing failed on $host"
+        }
     }
 
     fun set(device: SpeakerDevice, field: String, value: Any) {

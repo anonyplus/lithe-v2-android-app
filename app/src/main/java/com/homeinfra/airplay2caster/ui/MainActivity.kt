@@ -25,10 +25,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speaker
@@ -41,6 +48,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -48,6 +57,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.homeinfra.airplay2caster.control.HardwareAudioSnapshot
+import com.homeinfra.airplay2caster.data.SpeakerGroup
 import com.homeinfra.airplay2caster.discovery.ConnectionState
 import com.homeinfra.airplay2caster.discovery.SpeakerDevice
 import kotlin.math.roundToInt
@@ -184,12 +194,39 @@ private fun SpeakerHome(
     val pttTargets by cast.pttTargets.collectAsStateWithLifecycle()
     val isPttActive by cast.isPttActive.collectAsStateWithLifecycle()
     val pttStatus by cast.pttStatus.collectAsStateWithLifecycle()
+    val speakerGroups by cast.speakerGroups.collectAsStateWithLifecycle()
+    val allRooms by management.rooms.collectAsStateWithLifecycle()
+    val batchPairingBusy by management.batchPairingBusy.collectAsStateWithLifecycle()
+    val batchPairingStatus by management.batchPairingStatus.collectAsStateWithLifecycle()
+    var showBatchPairDialog by rememberSaveable { mutableStateOf(false) }
+    var showGroupEditor by rememberSaveable { mutableStateOf(false) }
+    var editingGroup by remember { mutableStateOf<SpeakerGroup?>(null) }
     val pttPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) cast.togglePtt()
+    }
+    val requestProjectionCapture = remember {
+        {
+            captureDenied = false
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                val projection = context.getSystemService(MediaProjectionManager::class.java)
+                capture.launch(projection.createScreenCaptureIntent())
+            } else {
+                audioPermission.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
     }
     val activeCount = remember(speakers) { speakers.count { it.state.isSending() } }
     val sortedSpeakers = remember(speakers) {
         speakers.sortedWith(compareBy<SpeakerDevice> { it.name.lowercase() }.thenBy { it.id })
+    }
+    val managedSpeakersList = remember(sortedSpeakers) {
+        sortedSpeakers.filter {
+            it.speakerdPort != null && it.speakerdDeviceId != null && it.speakerdFingerprint != null
+        }
+    }
+    val unpairedManagedList = remember(managedSpeakersList, allRooms) {
+        managedSpeakersList.filter { allRooms[it.id]?.paired != true }
     }
 
     BackHandler(roomId != null || showHomeAssistant) {
@@ -226,6 +263,14 @@ private fun SpeakerHome(
                             }
                         }
                     } else if (roomId == null && !showHomeAssistant) {
+                        if (managedSpeakersList.isNotEmpty()) {
+                            IconButton(onClick = {
+                                management.clearBatchPairingStatus()
+                                showBatchPairDialog = true
+                            }) {
+                                Icon(Icons.Default.Key, contentDescription = "Pair multiple speakers")
+                            }
+                        }
                         IconButton(onClick = { cast.rescanSpeakers() }) {
                             Icon(Icons.Default.Refresh, contentDescription = "Refresh speakers")
                         }
@@ -433,7 +478,10 @@ private fun SpeakerHome(
                                                 LaunchedEffect(hwAudio.volume) {
                                                     if (!dragging) level = hwAudio.volume.toFloat()
                                                 }
-                                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Column(
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
+                ) {
                                                     Row(
                                                         modifier = Modifier.fillMaxWidth(),
                                                         verticalAlignment = Alignment.CenterVertically,
@@ -476,6 +524,111 @@ private fun SpeakerHome(
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (unpairedManagedList.size >= 2) {
+                    item(key = "batch_pair_card", contentType = "batch_pair") {
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("Batch Management Pairing", style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        "${unpairedManagedList.size} speakers need management pairing — enter the PIN once to pair them together.",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                                Button(onClick = {
+                                    management.clearBatchPairingStatus()
+                                    showBatchPairDialog = true
+                                }) {
+                                    Text("Pair All")
+                                }
+                            }
+                        }
+                    }
+                }
+                if (sortedSpeakers.isNotEmpty() || speakerGroups.isNotEmpty()) {
+                    item(key = "speaker_groups_card", contentType = "groups") {
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Speaker Groups", style = MaterialTheme.typography.titleMedium)
+                                    TextButton(
+                                        onClick = {
+                                            editingGroup = null
+                                            showGroupEditor = true
+                                        },
+                                        enabled = sortedSpeakers.isNotEmpty(),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                    ) {
+                                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.padding(end = 4.dp))
+                                        Text("New Group")
+                                    }
+                                }
+                                if (speakerGroups.isEmpty()) {
+                                    Text(
+                                        "Create saved room groups to cast or stop multiple speakers with one tap.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                } else {
+                                    speakerGroups.forEach { group ->
+                                        key(group.id) {
+                                            val onlineMembers = group.speakerIds.mapNotNull { id ->
+                                                sortedSpeakers.firstOrNull { it.id == id }
+                                            }
+                                            val allSending = onlineMembers.isNotEmpty() &&
+                                                onlineMembers.all { it.state.isSending() }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(group.name, style = MaterialTheme.typography.titleSmall)
+                                                    val names = onlineMembers.joinToString(", ") { it.name }
+                                                    Text(
+                                                        if (onlineMembers.isEmpty()) "${group.speakerIds.size} saved speaker(s) (offline)"
+                                                        else "${onlineMembers.size}/${group.speakerIds.size} online: $names",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                                IconButton(onClick = {
+                                                    editingGroup = group
+                                                    showGroupEditor = true
+                                                }) {
+                                                    Icon(Icons.Default.Edit, contentDescription = "Edit ${group.name}")
+                                                }
+                                                IconButton(onClick = { cast.deleteSpeakerGroup(group.id) }) {
+                                                    Icon(Icons.Default.Delete, contentDescription = "Delete ${group.name}")
+                                                }
+                                                FilledTonalButton(
+                                                    onClick = { cast.toggleGroupCast(group, requestProjectionCapture) },
+                                                    enabled = onlineMembers.isNotEmpty()
+                                                ) {
+                                                    Text(if (allSending) "Stop" else "Cast")
+                                                }
                                             }
                                         }
                                     }
@@ -541,6 +694,173 @@ private fun SpeakerHome(
     pinDevice?.let { device ->
         PinEntryDialog(device, onSubmit = { cast.submitPin(device, it) }, onDismiss = cast::dismissPinPrompt)
     }
+    if (showBatchPairDialog) {
+        BatchPairDialog(
+            managedSpeakers = managedSpeakersList,
+            unpairedIds = unpairedManagedList.map { it.id }.toSet(),
+            busy = batchPairingBusy,
+            statusMessage = batchPairingStatus,
+            onPairSelected = { selected, pin -> management.pairMultiple(selected, pin) },
+            onDismiss = { showBatchPairDialog = false }
+        )
+    }
+    if (showGroupEditor) {
+        SpeakerGroupDialog(
+            initialGroup = editingGroup,
+            speakers = sortedSpeakers,
+            onSave = { name, ids ->
+                cast.saveSpeakerGroup(editingGroup?.id, name, ids)
+                showGroupEditor = false
+                editingGroup = null
+            },
+            onDismiss = {
+                showGroupEditor = false
+                editingGroup = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun BatchPairDialog(
+    managedSpeakers: List<SpeakerDevice>,
+    unpairedIds: Set<String>,
+    busy: Boolean,
+    statusMessage: String?,
+    onPairSelected: (List<SpeakerDevice>, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selectedIds by remember(managedSpeakers) {
+        mutableStateOf(
+            if (unpairedIds.isNotEmpty()) unpairedIds else managedSpeakers.map { it.id }.toSet()
+        )
+    }
+    var pin by rememberSaveable { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("Pair Multiple Speakers") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Enter the 8-digit Management PIN once to pair all checked speakers (factory default: 12345678).",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                OutlinedTextField(
+                    value = pin,
+                    onValueChange = { pin = it.filter { ch -> ch in '0'..'9' }.take(8) },
+                    label = { Text("8-digit Management PIN") },
+                    singleLine = true,
+                    enabled = !busy,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
+                ) {
+                    managedSpeakers.forEach { sp ->
+                        val checked = sp.id in selectedIds
+                        val needsPair = sp.id in unpairedIds
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                enabled = !busy,
+                                onCheckedChange = { isChecked ->
+                                    selectedIds = if (isChecked) selectedIds + sp.id else selectedIds - sp.id
+                                }
+                            )
+                            Text(
+                                text = if (needsPair) "${sp.name} (Pair needed)" else "${sp.name} (Paired)",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                }
+                if (!statusMessage.isNullOrBlank()) {
+                    Text(
+                        text = statusMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val chosen = managedSpeakers.filter { it.id in selectedIds }
+                    onPairSelected(chosen, pin)
+                },
+                enabled = !busy && selectedIds.isNotEmpty() && pin.length == 8
+            ) {
+                Text(if (busy) "Pairing..." else "Pair (${selectedIds.size})")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !busy) { Text("Close") }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SpeakerGroupDialog(
+    initialGroup: SpeakerGroup?,
+    speakers: List<SpeakerDevice>,
+    onSave: (String, List<String>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var name by rememberSaveable(initialGroup?.id) { mutableStateOf(initialGroup?.name ?: "") }
+    var selectedIds by remember(initialGroup?.id) {
+        mutableStateOf(initialGroup?.speakerIds?.toSet() ?: emptySet())
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initialGroup == null) "New Speaker Group" else "Edit Speaker Group") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Group name (e.g. Downstairs)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text("Select speakers:", style = MaterialTheme.typography.labelLarge)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    speakers.forEach { sp ->
+                        val selected = sp.id in selectedIds
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                selectedIds = if (selected) selectedIds - sp.id else selectedIds + sp.id
+                            },
+                            label = { Text(sp.name) }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(name, selectedIds.toList()) },
+                enabled = name.isNotBlank() && selectedIds.isNotEmpty()
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 internal fun ConnectionState.isSending() =
