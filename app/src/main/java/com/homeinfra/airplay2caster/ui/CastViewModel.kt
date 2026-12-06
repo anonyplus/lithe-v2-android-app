@@ -20,6 +20,9 @@ import com.homeinfra.airplay2caster.intercom.Aes67PttStreamer
 import com.homeinfra.airplay2caster.protocol.RtspClient
 import com.homeinfra.airplay2caster.sync.MasterClock
 import com.homeinfra.airplay2caster.sync.NtpTimingServer
+import com.homeinfra.airplay2caster.update.AppUpdateInfo
+import com.homeinfra.airplay2caster.update.AppUpdater
+import com.homeinfra.airplay2caster.update.InstallLaunchResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -59,6 +62,20 @@ class CastViewModel(application: Application) : AndroidViewModel(application) {
 
     val speakerGroups: StateFlow<List<SpeakerGroup>> = prefs.observeSpeakerGroups()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val currentVersionName: String = AppUpdater.currentVersionName(application)
+
+    private val _updateInfo = MutableStateFlow<AppUpdateInfo?>(null)
+    val updateInfo: StateFlow<AppUpdateInfo?> = _updateInfo.asStateFlow()
+
+    private val _updateBusy = MutableStateFlow(false)
+    val updateBusy: StateFlow<Boolean> = _updateBusy.asStateFlow()
+
+    private val _updateProgress = MutableStateFlow<Int?>(null)
+    val updateProgress: StateFlow<Int?> = _updateProgress.asStateFlow()
+
+    private val _updateMessage = MutableStateFlow<String?>(null)
+    val updateMessage: StateFlow<String?> = _updateMessage.asStateFlow()
 
     private val _localVolumes = MutableStateFlow<Map<String, Float>>(emptyMap())
     private val _localTrims = MutableStateFlow<Map<String, Int>>(emptyMap())
@@ -120,6 +137,7 @@ class CastViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         discoveryManager.startScanning()
+        checkForAppUpdate(manual = false)
         viewModelScope.launch(Dispatchers.IO) {
             discoveryManager.speakers.collect { list ->
                 val missingIds = list.mapNotNull { dev ->
@@ -321,6 +339,66 @@ class CastViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             prefs.saveHaWebhookUrl(url)
         }
+    }
+
+    fun checkForAppUpdate(manual: Boolean = true) {
+        if (_updateBusy.value) return
+        viewModelScope.launch {
+            _updateBusy.value = true
+            _updateProgress.value = null
+            if (manual) _updateMessage.value = "Checking GitHub for updates..."
+            try {
+                val found = AppUpdater.checkForUpdate(currentVersionName)
+                _updateInfo.value = found
+                _updateMessage.value = when {
+                    found != null -> "Update v${found.versionName} available"
+                    manual -> "You are on the latest version (v$currentVersionName)"
+                    else -> null
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (manual) {
+                    _updateMessage.value = "Update check failed: ${e.message ?: e.javaClass.simpleName}"
+                }
+            } finally {
+                _updateBusy.value = false
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val info = _updateInfo.value ?: return
+        if (_updateBusy.value) return
+        viewModelScope.launch {
+            _updateBusy.value = true
+            _updateProgress.value = 0
+            _updateMessage.value = "Downloading v${info.versionName}..."
+            try {
+                val apkFile = AppUpdater.downloadApk(getApplication(), info) { pct ->
+                    _updateProgress.value = pct
+                }
+                val launched = AppUpdater.installApk(getApplication(), apkFile)
+                _updateMessage.value = when (launched) {
+                    InstallLaunchResult.InstallerOpened ->
+                        "Installer opened for v${info.versionName}"
+                    InstallLaunchResult.PermissionSettingsOpened ->
+                        "Enable 'Allow from this source' in Settings, then tap Update again"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _updateMessage.value = "Update download failed: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                _updateBusy.value = false
+                _updateProgress.value = null
+            }
+        }
+    }
+
+    fun dismissUpdate() {
+        _updateInfo.value = null
+        _updateMessage.value = null
     }
 
     // -------------------------------------------------------------------------

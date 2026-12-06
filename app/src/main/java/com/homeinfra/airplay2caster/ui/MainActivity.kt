@@ -198,6 +198,10 @@ private fun SpeakerHome(
     val allRooms by management.rooms.collectAsStateWithLifecycle()
     val batchPairingBusy by management.batchPairingBusy.collectAsStateWithLifecycle()
     val batchPairingStatus by management.batchPairingStatus.collectAsStateWithLifecycle()
+    val updateInfo by cast.updateInfo.collectAsStateWithLifecycle()
+    val updateBusy by cast.updateBusy.collectAsStateWithLifecycle()
+    val updateProgress by cast.updateProgress.collectAsStateWithLifecycle()
+    val updateMessage by cast.updateMessage.collectAsStateWithLifecycle()
     var showBatchPairDialog by rememberSaveable { mutableStateOf(false) }
     var showGroupEditor by rememberSaveable { mutableStateOf(false) }
     var editingGroup by remember { mutableStateOf<SpeakerGroup?>(null) }
@@ -300,6 +304,54 @@ private fun SpeakerHome(
                 contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                updateInfo?.let { info ->
+                    item(key = "app_update_banner", contentType = "update") {
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    "App Update Available (v${info.versionName})",
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                if (info.releaseNotes.isNotBlank()) {
+                                    Text(
+                                        info.releaseNotes.lineSequence().take(3).joinToString("\n"),
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                                updateProgress?.let { pct ->
+                                    LinearProgressIndicator(
+                                        progress = { (pct / 100f).coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Text("Downloading APK: $pct%", style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (!updateMessage.isNullOrBlank() && updateProgress == null) {
+                                    Text(updateMessage!!, style = MaterialTheme.typography.bodySmall)
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = cast::downloadAndInstallUpdate,
+                                        enabled = !updateBusy
+                                    ) {
+                                        Text(if (updateBusy) "Updating..." else "Download & Install")
+                                    }
+                                    TextButton(
+                                        onClick = cast::dismissUpdate,
+                                        enabled = !updateBusy
+                                    ) {
+                                        Text("Later")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 item(key = "phone_audio_card", contentType = "header") {
                     val sendingSpeakers = remember(sortedSpeakers) { sortedSpeakers.filter { it.state.isSending() } }
                     val activeGroup = buildList {
@@ -687,6 +739,36 @@ private fun SpeakerHome(
                             hardwareAudio?.channelsLinked != false,
                         onHardwareVolume = onHardwareVolume
                     )
+                }
+                item(key = "app_update_footer", contentType = "footer") {
+                    Card(
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    "LiFi V2 Controller v${cast.currentVersionName}",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    updateMessage ?: "Updates from GitHub (anonyplus/lithe-v2-android-app)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { cast.checkForAppUpdate(manual = true) },
+                                enabled = !updateBusy
+                            ) {
+                                Text(if (updateBusy) "Checking..." else "Check Updates")
+                            }
+                        }
+                    }
                 }
             }
         }
