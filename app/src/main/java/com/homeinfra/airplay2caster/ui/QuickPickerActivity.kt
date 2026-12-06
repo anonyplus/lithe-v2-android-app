@@ -13,31 +13,38 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.homeinfra.airplay2caster.discovery.ConnectionState
+import com.homeinfra.airplay2caster.discovery.SpeakerDevice
 
 /**
- * Translucent floating bottom-sheet picker launched from the Quick Settings Tile.
+ * Translucent floating bottom-sheet speaker & group picker launched from the
+ * Quick Settings Tile, passive Quick Notification, or active Cast notification.
  */
 class QuickPickerActivity : ComponentActivity() {
 
@@ -50,12 +57,18 @@ class QuickPickerActivity : ComponentActivity() {
         setContent {
             CasterTheme {
                 val context = LocalContext.current
-                val speakers by viewModel.speakers.collectAsState()
-                val visibleSpeakers = speakers.filter {
-                    it.airplayPort != null || it.raopPort != null || it.speakerdPort != null || it.state.isSending()
+                val speakers by viewModel.speakers.collectAsStateWithLifecycle()
+                val speakerGroups by viewModel.speakerGroups.collectAsStateWithLifecycle()
+                val sortedSpeakers = remember(speakers) {
+                    speakers.sortedWith(compareBy<SpeakerDevice> { it.name.lowercase() }.thenBy { it.id })
+                }
+                val visibleSpeakers = remember(sortedSpeakers) {
+                    sortedSpeakers.filter {
+                        it.airplayPort != null || it.raopPort != null || it.speakerdPort != null || it.state.isSending()
+                    }
                 }
                 ObserveManagedRooms(visibleSpeakers, management)
-                val pinDevice by viewModel.pinPromptDevice.collectAsState()
+                val pinDevice by viewModel.pinPromptDevice.collectAsStateWithLifecycle()
                 val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
                 val projectionLauncher = rememberLauncherForActivityResult(
@@ -76,6 +89,18 @@ class QuickPickerActivity : ComponentActivity() {
                         viewModel.onProjectionDenied()
                     }
                 }
+                val requestProjection = remember {
+                    {
+                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                            PackageManager.PERMISSION_GRANTED
+                        ) {
+                            val manager = context.getSystemService(MediaProjectionManager::class.java)
+                            projectionLauncher.launch(manager.createScreenCaptureIntent())
+                        } else {
+                            audioPermission.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    }
+                }
 
                 ModalBottomSheet(
                     onDismissRequest = { finish() },
@@ -92,7 +117,7 @@ class QuickPickerActivity : ComponentActivity() {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Cast phone audio",
+                                text = "Lithe Speakers",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -115,6 +140,36 @@ class QuickPickerActivity : ComponentActivity() {
                             }
                         }
 
+                        if (speakerGroups.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                contentPadding = PaddingValues(vertical = 2.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                items(speakerGroups, key = { it.id }) { group ->
+                                    val onlineMembers = group.speakerIds.mapNotNull { id ->
+                                        sortedSpeakers.firstOrNull { it.id == id }
+                                    }
+                                    val allSending = onlineMembers.isNotEmpty() &&
+                                        onlineMembers.all { it.state.isSending() }
+                                    FilterChip(
+                                        selected = allSending,
+                                        enabled = onlineMembers.isNotEmpty(),
+                                        onClick = {
+                                            viewModel.toggleGroupCast(group, requestProjection)
+                                        },
+                                        label = {
+                                            Text(
+                                                if (allSending) "${group.name} • Stop"
+                                                else "${group.name} (${onlineMembers.size})"
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
                         Spacer(modifier = Modifier.height(8.dp))
 
                         if (visibleSpeakers.isEmpty()) {
@@ -130,22 +185,31 @@ class QuickPickerActivity : ComponentActivity() {
                                 modifier = Modifier.padding(bottom = 16.dp)
                             ) {
                                 items(visibleSpeakers, key = { it.id }) { speaker ->
+                                    val latestSpeaker by rememberUpdatedState(speaker)
+                                    val roomOverview = managedRoomOverview(speaker.id, management)
+                                    val hardwareAudio = roomOverview?.hardwareAudio
+                                    val onToggle = remember(speaker.id) {
+                                        { viewModel.toggleSpeaker(latestSpeaker, requestProjection) }
+                                    }
+                                    val onVolume = remember(speaker.id) {
+                                        { v: Float -> viewModel.setVolume(speaker.id, v) }
+                                    }
+                                    val onTrim = remember(speaker.id) {
+                                        { t: Int -> viewModel.setSyncTrim(speaker.id, t) }
+                                    }
+                                    val onHardwareVolume = remember(speaker.id) {
+                                        { level: Int -> management.setHardwareVolume(latestSpeaker, level) }
+                                    }
                                     SpeakerCard(
                                         device = speaker,
-                                        hardwareAudio = managedRoomAudio(speaker.id, management),
-                                        onToggle = {
-                                            viewModel.toggleSpeaker(speaker) {
-                                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                                                    PackageManager.PERMISSION_GRANTED) {
-                                                    val manager = context.getSystemService(MediaProjectionManager::class.java)
-                                                    projectionLauncher.launch(manager.createScreenCaptureIntent())
-                                                } else {
-                                                    audioPermission.launch(Manifest.permission.RECORD_AUDIO)
-                                                }
-                                            }
-                                        },
-                                        onVolume = { viewModel.setVolume(speaker.id, it) },
-                                        onTrim = { viewModel.setSyncTrim(speaker.id, it) }
+                                        roomOverview = roomOverview,
+                                        hardwareAudio = hardwareAudio,
+                                        hardwareMasterEnabled = hardwareAudio?.outputMode !in listOf(null, 1, 4) ||
+                                            hardwareAudio?.channelsLinked != false,
+                                        onHardwareVolume = onHardwareVolume,
+                                        onToggle = onToggle,
+                                        onVolume = onVolume,
+                                        onTrim = onTrim
                                     )
                                 }
                             }

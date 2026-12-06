@@ -10,7 +10,7 @@ class EndpointDeduplicatorTest {
     @Test
     fun pushToTalkLeavesManagementAvailableWhileAirplayIsWithdrawn() {
         val registry = EndpointDeduplicator()
-        val host = "192.0.2.55"
+        val host = "192.168.0.55"
         val air = RawMdnsEndpoint("_airplay._tcp.", "Room", host, 7000, mapOf("deviceid" to "CC90932C653C"))
         val raop = RawMdnsEndpoint("_raop._tcp.", "CC90932C653C@Room", host, 5000, emptyMap())
         val management = RawMdnsEndpoint("_lithe-speaker._tcp.", "Room", host, 8443, mapOf("id" to "room", "fp" to "pin"))
@@ -96,7 +96,7 @@ class EndpointDeduplicatorTest {
             RawMdnsEndpoint(
                 serviceType = "_raop._tcp.",
                 serviceName = "CC90932C691C@Guest Living Speaker",
-                host = "192.0.2.222",
+                host = "192.168.0.222",
                 port = 7000,
                 txt = mapOf(
                     "am" to "WiFiCeilingSpeakerV2",
@@ -110,5 +110,29 @@ class EndpointDeduplicatorTest {
         assertEquals(7000, dev.raopPort)
         assertTrue(dev.capabilities.isLitheSpeaker)
         assertEquals(ProtocolRoute.AIRPLAY2, dev.preferredRoute)
+    }
+
+    @Test
+    fun upsertHandlesDifferentHostMatchedBySpeakerdIdWithoutThrowing() {
+        val dedup = EndpointDeduplicator()
+        dedup.upsert(
+            RawMdnsEndpoint(
+                serviceType = "_lithe-speaker._tcp.",
+                serviceName = "Hallway",
+                host = "192.168.0.101",
+                port = 8443,
+                txt = mapOf("id" to "hallway-1", "fp" to "abc123")
+            )
+        )
+        val updated = dedup.upsert(
+            RawMdnsEndpoint(
+                serviceType = "_lithe-speaker._tcp.",
+                serviceName = "Hallway Updated",
+                host = "192.168.0.102",
+                port = 8443,
+                txt = mapOf("id" to "hallway-1", "fp" to "abc123")
+            )
+        )
+        assertEquals("hallway-1", updated.speakerdDeviceId)
     }
 }

@@ -1456,6 +1456,8 @@ fun StockSpeakerRoomScreen(
     modifier: Modifier = Modifier
 ) {
     val states by cast.speakerStates.collectAsStateWithLifecycle()
+    val controlMessages by cast.controlMessages.collectAsStateWithLifecycle()
+    val controlMsg = controlMessages[device.id]
     val full = states[device.id] ?: cast.defaultStateFor(device)
     val mcu = full.mcu
     var soundExpanded by remember(device.id) { mutableStateOf(false) }
@@ -1484,6 +1486,19 @@ fun StockSpeakerRoomScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+        if (!controlMsg.isNullOrBlank()) {
+            item(key = "stock_control_msg") {
+                Text(
+                    controlMsg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (controlMsg.startsWith("Error", ignoreCase = true)) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    }
+                )
+            }
         }
         item(key = "stock_volume") {
             SettingSection("Master Volume") {

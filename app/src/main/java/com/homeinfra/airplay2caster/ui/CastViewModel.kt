@@ -12,10 +12,11 @@ import com.homeinfra.airplay2caster.control.buildHaEntityUniqueIds
 import com.homeinfra.airplay2caster.data.PreferencesStore
 import com.homeinfra.airplay2caster.data.SpeakerGroup
 import com.homeinfra.airplay2caster.discovery.ConnectionState
-import com.homeinfra.airplay2caster.discovery.MdnsDiscoveryManager
 import com.homeinfra.airplay2caster.discovery.SpeakerDevice
+import com.homeinfra.airplay2caster.discovery.SpeakerDiscoveryHolder
 import com.homeinfra.airplay2caster.engine.CastOrchestrator
 import com.homeinfra.airplay2caster.engine.CastService
+import com.homeinfra.airplay2caster.engine.QuickNotificationHelper
 import com.homeinfra.airplay2caster.intercom.Aes67PttStreamer
 import com.homeinfra.airplay2caster.protocol.RtspClient
 import com.homeinfra.airplay2caster.sync.MasterClock
@@ -37,6 +38,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -51,7 +53,7 @@ import java.util.UUID
 
 class CastViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val discoveryManager = MdnsDiscoveryManager(application)
+    private val discoveryManager = SpeakerDiscoveryHolder.get(application)
     private val prefs = PreferencesStore(application)
     private val pttStreamer = Aes67PttStreamer(application.applicationContext)
     private val castAdmission = Mutex()
@@ -62,6 +64,9 @@ class CastViewModel(application: Application) : AndroidViewModel(application) {
 
     val speakerGroups: StateFlow<List<SpeakerGroup>> = prefs.observeSpeakerGroups()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val quickNotificationEnabled: StateFlow<Boolean> = prefs.observeQuickNotificationEnabled()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
     val currentVersionName: String = AppUpdater.currentVersionName(application)
 
@@ -126,6 +131,11 @@ class CastViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     init {
+        viewModelScope.launch {
+            quickNotificationEnabled.collect { enabled ->
+                QuickNotificationHelper.sync(getApplication(), enabled)
+            }
+        }
         viewModelScope.launch { prefs.micSensitivity.collect { pttStreamer.micSensitivity = it } }
         viewModelScope.launch {
             pttStreamer.status.collect {
@@ -145,17 +155,24 @@ class CastViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (missingIds.isNotEmpty()) {
                     val (savedVols, savedTrims) = prefs.readSavedVolumesAndTrims(missingIds)
-                    _localVolumes.value = _localVolumes.value + savedVols
-                    _localTrims.value = _localTrims.value + savedTrims
+                    _localVolumes.update { savedVols + it }
+                    _localTrims.update { savedTrims + it }
                 }
             }
         }
     }
 
+    fun setQuickNotificationEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefs.saveQuickNotificationEnabled(enabled)
+        }
+        QuickNotificationHelper.sync(getApplication(), enabled)
+    }
+
     fun startScanning() = discoveryManager.startScanning()
 
     fun rescanSpeakers() {
-        discoveryManager.stopScanning()
+        discoveryManager.stopScanning(clearSnapshot = true)
         discoveryManager.startScanning()
     }
 
@@ -231,15 +248,28 @@ class CastViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onProjectionGranted(resultCode: Int, data: Intent) {
-        CastService.startProjection(getApplication(), resultCode, data)
         val pending = _pendingConnectDevices.value
         _pendingConnectDevices.value = emptyList()
         if (pending.isNotEmpty()) {
             viewModelScope.launch {
-                if (kotlinx.coroutines.withTimeoutOrNull(5_000) { hasActiveProjection.first { it } } == true) {
-                    pending.forEach { connectWithStoredPin(it) }
+                val readyQueue = mutableListOf<Pair<SpeakerDevice, String>>()
+                for (dev in pending) {
+                    val savedPin = prefs.observePin(dev.id).first()
+                    if (dev.capabilities.requiresPinOrPassword && savedPin == null) {
+                        _pinPromptDevice.value = dev
+                    } else {
+                        val vol = _localVolumes.value[dev.id] ?: dev.volume
+                        val trim = _localTrims.value[dev.id] ?: dev.syncTrimMs
+                        readyQueue += dev.copy(volume = vol, syncTrimMs = trim) to (savedPin ?: "3939")
+                    }
                 }
+                if (readyQueue.isNotEmpty()) {
+                    CastOrchestrator.queuePendingConnects(readyQueue)
+                }
+                CastService.startProjection(getApplication(), resultCode, data)
             }
+        } else {
+            CastService.startProjection(getApplication(), resultCode, data)
         }
     }
 
@@ -311,13 +341,13 @@ class CastViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setVolume(deviceId: String, volume: Float) {
-        _localVolumes.value = _localVolumes.value + (deviceId to volume)
+        _localVolumes.update { it + (deviceId to volume) }
         CastOrchestrator.setVolume(deviceId, volume)
         scheduleSave("volume:$deviceId") { prefs.saveVolume(deviceId, volume) }
     }
 
     fun setSyncTrim(deviceId: String, trimMs: Int) {
-        _localTrims.value = _localTrims.value + (deviceId to trimMs)
+        _localTrims.update { it + (deviceId to trimMs) }
         CastOrchestrator.setSyncTrim(deviceId, trimMs)
         scheduleSave("trim:$deviceId") { prefs.saveTrimMs(deviceId, trimMs) }
     }
@@ -594,8 +624,9 @@ class CastViewModel(application: Application) : AndroidViewModel(application) {
                 pin = pin,
                 expectedFingerprint = device.speakerdFingerprint
             )
-            prefs.saveSpeakerdUrl(device.id, cleanUrl)
-            prefs.saveSpeakerdToken(device.id, paired.token)
+            val credKey = device.speakerdDeviceId ?: device.id
+            prefs.saveSpeakerdUrl(credKey, cleanUrl)
+            prefs.saveSpeakerdToken(credKey, paired.token)
             val prev = _speakerStates.value[device.id] ?: defaultStateFor(device)
             val updated = SpeakerControlClient.refreshSpeaker(device, cleanUrl, paired.token).copy(
                 restartStatus = prev.restartStatus,
@@ -659,8 +690,13 @@ class CastViewModel(application: Application) : AndroidViewModel(application) {
         _controlMessages.value = _controlMessages.value + (device.id to startMessage)
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val savedUrl = prefs.observeSpeakerdUrl(device.id).first()
-                val savedToken = prefs.observeSpeakerdToken(device.id).first()
+                val credKey = device.speakerdDeviceId ?: device.id
+                val savedUrl = prefs.observeSpeakerdUrl(credKey).first().ifBlank {
+                    prefs.observeSpeakerdUrl(device.id).first()
+                }
+                val savedToken = prefs.observeSpeakerdToken(credKey).first().ifBlank {
+                    prefs.observeSpeakerdToken(device.id).first()
+                }
                 val effectiveUrl = savedUrl.ifBlank {
                     device.speakerdPort?.takeIf { it > 0 }?.let { port ->
                         if (!device.speakerdFingerprint.isNullOrBlank() || port == 443 || port == 8443) {
@@ -763,6 +799,15 @@ class CastViewModel(application: Application) : AndroidViewModel(application) {
         _pttTargets.value = emptySet()
     }
 
+    fun setPttTargets(targetIds: Set<String>, allManagedIds: Set<String> = emptySet()) {
+        val validTargets = if (allManagedIds.isNotEmpty()) targetIds.intersect(allManagedIds) else targetIds
+        _pttTargets.value = if (allManagedIds.isNotEmpty() && validTargets.containsAll(allManagedIds)) {
+            null
+        } else {
+            validTargets
+        }
+    }
+
     fun startPtt() {
         val selected = _pttTargets.value
         val managed = speakers.value.filter { it.speakerdPort != null }
@@ -817,7 +862,6 @@ class CastViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         pttStreamer.stop()
-        discoveryManager.stopScanning()
         super.onCleared()
     }
 }

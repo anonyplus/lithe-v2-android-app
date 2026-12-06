@@ -13,8 +13,9 @@ import java.nio.charset.StandardCharsets
 import java.util.ArrayDeque
 
 /**
- * Manages mDNS discovery for _airplay._tcp. and _raop._tcp. with a sequential resolve queue
- * (preventing Android NsdManager FAILURE_ALREADY_ACTIVE drops) and IPv4 preference.
+ * Manages mDNS discovery for _airplay._tcp., _raop._tcp., and _lithe-speaker._tcp. with a
+ * sequential resolve queue (preventing Android NsdManager FAILURE_ALREADY_ACTIVE drops),
+ * a 4s resolve watchdog timeout, and IPv4 preference.
  */
 class MdnsDiscoveryManager(context: Context) {
     private val nsdManager = context.getSystemService(Context.NSD_SERVICE) as NsdManager
@@ -28,13 +29,16 @@ class MdnsDiscoveryManager(context: Context) {
     private var airplayListener: NsdManager.DiscoveryListener? = null
     private var raopListener: NsdManager.DiscoveryListener? = null
     private var speakerdListener: NsdManager.DiscoveryListener? = null
-    private var scanning = false
+    @Volatile private var scanning = false
+    private var activeDiscoveries = 0
 
     private val resolveQueue = ArrayDeque<Pair<String, NsdServiceInfo>>()
     private val pendingResolves = hashSetOf<Pair<String, String>>()
     private val lostRunnables = hashMapOf<Pair<String, String>, Runnable>()
     private val dedupLock = Any()
     private var resolving = false
+    private var resolveTimeoutRunnable: Runnable? = null
+    private var activeResolveToken = 0L
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val publishRunnable = Runnable {
         val next = synchronized(dedupLock) { deduplicator.snapshot() }
@@ -51,6 +55,7 @@ class MdnsDiscoveryManager(context: Context) {
     fun startScanning() {
         if (scanning) return
         scanning = true
+        activeDiscoveries = 3
         val lock = wifiManager.createMulticastLock("airplay2caster_mdns").apply {
             setReferenceCounted(false)
             acquire()
@@ -60,36 +65,61 @@ class MdnsDiscoveryManager(context: Context) {
         airplayListener = createDiscoveryListener("_airplay._tcp.")
         raopListener = createDiscoveryListener("_raop._tcp.")
         speakerdListener = createDiscoveryListener("_lithe-speaker._tcp.")
-        runCatching { nsdManager.discoverServices("_airplay._tcp.", NsdManager.PROTOCOL_DNS_SD, airplayListener) }
-        runCatching { nsdManager.discoverServices("_raop._tcp.", NsdManager.PROTOCOL_DNS_SD, raopListener) }
-        runCatching { nsdManager.discoverServices("_lithe-speaker._tcp.", NsdManager.PROTOCOL_DNS_SD, speakerdListener) }
+        startDiscovery("_airplay._tcp.", airplayListener)
+        startDiscovery("_raop._tcp.", raopListener)
+        startDiscovery("_lithe-speaker._tcp.", speakerdListener)
     }
 
-    fun stopScanning() {
-        if (!scanning) return
+    private fun startDiscovery(type: String, listener: NsdManager.DiscoveryListener?) {
+        if (listener == null) return
+        runCatching {
+            nsdManager.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, listener)
+        }.onFailure {
+            synchronized(resolveQueue) {
+                activeDiscoveries = (activeDiscoveries - 1).coerceAtLeast(0)
+                if (activeDiscoveries == 0) scanning = false
+            }
+        }
+    }
+
+    fun stopScanning(clearSnapshot: Boolean = false) {
+        if (!scanning) {
+            if (clearSnapshot) _speakers.value = emptyList()
+            return
+        }
         scanning = false
         synchronized(resolveQueue) {
             resolveQueue.clear()
             pendingResolves.clear()
             resolving = false
+            activeResolveToken++
+            resolveTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            resolveTimeoutRunnable = null
         }
         synchronized(lostRunnables) {
             lostRunnables.values.forEach { mainHandler.removeCallbacks(it) }
             lostRunnables.clear()
         }
         mainHandler.removeCallbacksAndMessages(null)
-        deduplicator.clear()
+        synchronized(dedupLock) {
+            deduplicator.clear()
+        }
+        if (clearSnapshot) {
+            _speakers.value = emptyList()
+        }
         airplayListener?.let { runCatching { nsdManager.stopServiceDiscovery(it) } }
         raopListener?.let { runCatching { nsdManager.stopServiceDiscovery(it) } }
         speakerdListener?.let { runCatching { nsdManager.stopServiceDiscovery(it) } }
         airplayListener = null
         raopListener = null
         speakerdListener = null
+        activeDiscoveries = 0
         multicastLock?.let { if (it.isHeld) runCatching { it.release() } }
         multicastLock = null
     }
 
     private fun enqueueResolve(serviceType: String, serviceInfo: NsdServiceInfo) {
+        if (!scanning) return
         val key = serviceType to serviceInfo.serviceName
         synchronized(resolveQueue) {
             if (!pendingResolves.add(key)) {
@@ -104,6 +134,8 @@ class MdnsDiscoveryManager(context: Context) {
     }
 
     private fun resolveNextLocked() {
+        resolveTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        resolveTimeoutRunnable = null
         val next = resolveQueue.pollFirst()
         if (next == null || !scanning) {
             resolving = false
@@ -111,12 +143,27 @@ class MdnsDiscoveryManager(context: Context) {
         }
         val (serviceType, info) = next
         val key = serviceType to info.serviceName
+        val token = ++activeResolveToken
+        val timeoutTask = Runnable {
+            synchronized(resolveQueue) {
+                if (activeResolveToken == token && resolving) {
+                    pendingResolves.remove(key)
+                    resolveNextLocked()
+                }
+            }
+        }
+        resolveTimeoutRunnable = timeoutTask
+        mainHandler.postDelayed(timeoutTask, 4_000L)
+
         @Suppress("DEPRECATION")
         runCatching {
             nsdManager.resolveService(info, object : NsdManager.ResolveListener {
                 override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
                     mainHandler.postDelayed({
                         synchronized(resolveQueue) {
+                            if (activeResolveToken != token) return@postDelayed
+                            resolveTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+                            resolveTimeoutRunnable = null
                             pendingResolves.remove(key)
                             resolveNextLocked()
                         }
@@ -124,9 +171,13 @@ class MdnsDiscoveryManager(context: Context) {
                 }
 
                 override fun onServiceResolved(resolved: NsdServiceInfo) {
+                    if (!scanning) return
                     handleResolved(serviceType, resolved)
                     mainHandler.postDelayed({
                         synchronized(resolveQueue) {
+                            if (activeResolveToken != token) return@postDelayed
+                            resolveTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+                            resolveTimeoutRunnable = null
                             pendingResolves.remove(key)
                             resolveNextLocked()
                         }
@@ -134,14 +185,15 @@ class MdnsDiscoveryManager(context: Context) {
                 }
             })
         }.onFailure {
-            synchronized(resolveQueue) {
-                pendingResolves.remove(key)
-                resolveNextLocked()
-            }
+            resolveTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            resolveTimeoutRunnable = null
+            pendingResolves.remove(key)
+            resolveNextLocked()
         }
     }
 
     private fun handleResolved(serviceType: String, resolved: NsdServiceInfo) {
+        if (!scanning) return
         val hostAddr = pickBestIp(resolved) ?: return
         val txtMap = resolved.attributes.mapValues { (_, v) ->
             v?.let { String(it, StandardCharsets.UTF_8) } ?: ""
@@ -177,7 +229,12 @@ class MdnsDiscoveryManager(context: Context) {
         object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(regType: String) {}
             override fun onDiscoveryStopped(serviceType: String) {}
-            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {}
+            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                synchronized(resolveQueue) {
+                    activeDiscoveries = (activeDiscoveries - 1).coerceAtLeast(0)
+                    if (activeDiscoveries == 0) scanning = false
+                }
+            }
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
 
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {

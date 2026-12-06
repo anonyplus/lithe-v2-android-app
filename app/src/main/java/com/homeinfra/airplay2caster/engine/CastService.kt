@@ -12,10 +12,10 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.MediaMetadata
 import android.media.VolumeProvider
-import android.media.session.MediaSession
-import android.media.session.PlaybackState
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
@@ -29,21 +29,25 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /**
  * Foreground capture and the Android media session for the active AirPlay group.
+ * Automatically tears itself down when the last active speaker disconnects so zero
+ * background work runs while idle.
  */
 class CastService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var mediaSession: MediaSession
     private var groupSize = 0
+    private var hadActiveSpeakers = false
+
     private val remoteVolume = object : VolumeProvider(VOLUME_CONTROL_ABSOLUTE, 100, 0) {
         override fun onAdjustVolume(direction: Int) {
             if (direction == 1 || direction == -1) {
@@ -95,14 +99,26 @@ class CastService : Service() {
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
-            mediaProjection = null
-            _hasActiveProjection.value = false
-            releasePerformanceLocks()
-            CastOrchestrator.stopAll()
-            requestTileRefresh()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            shutdownSession()
         }
+    }
+
+    private fun shutdownSession() {
+        hadActiveSpeakers = false
+        groupSize = 0
+        CastOrchestrator.stopAll()
+        releasePerformanceLocks()
+        val oldProj = mediaProjection
+        mediaProjection = null
+        if (oldProj != null) {
+            runCatching { oldProj.unregisterCallback(projectionCallback) }
+            runCatching { oldProj.stop() }
+        }
+        _hasActiveProjection.value = false
+        mediaSession.isActive = false
+        requestTileRefresh()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -110,7 +126,7 @@ class CastService : Service() {
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
-        mediaSession = MediaSession(this, "AirPlay group").apply {
+        mediaSession = MediaSession(this, "Lithe Open speakers").apply {
             setPlaybackToRemote(remoteVolume)
             setSessionActivity(speakerPicker())
             setCallback(object : MediaSession.Callback() {
@@ -119,27 +135,45 @@ class CastService : Service() {
         }
         serviceScope.launch {
             combine(CastOrchestrator.states, CastOrchestrator.volumes) { states, volumes ->
-                volumes.filterKeys { states[it]?.first == ConnectionState.PLAYING }
-            }.collect { active ->
-                if (active.isNotEmpty()) {
-                    remoteVolume.setCurrentVolume((active.values.average() * 100).roundToInt())
+                val activeCount = states.values.count { (st, _) ->
+                    st == ConnectionState.PLAYING || st == ConnectionState.CONNECTING || st == ConnectionState.RECONNECTING
                 }
-                if (groupSize != active.size) {
-                    groupSize = active.size
-                    mediaSession.setMetadata(MediaMetadata.Builder()
-                        .putString(MediaMetadata.METADATA_KEY_TITLE, getString(R.string.app_name))
-                        .putString(MediaMetadata.METADATA_KEY_ARTIST, groupDescription())
-                        .build())
-                    mediaSession.setPlaybackState(PlaybackState.Builder()
-                        .setActions(PlaybackState.ACTION_STOP)
-                        .setState(if (groupSize > 0) PlaybackState.STATE_PLAYING else PlaybackState.STATE_STOPPED,
-                            PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1f)
-                        .build())
+                val playingVols = volumes.filterKeys { states[it]?.first == ConnectionState.PLAYING }
+                activeCount to playingVols
+            }.collect { (activeWorkers, playing) ->
+                if (activeWorkers > 0) {
+                    hadActiveSpeakers = true
+                }
+                if (playing.isNotEmpty()) {
+                    remoteVolume.setCurrentVolume((playing.values.average() * 100).roundToInt())
+                }
+                if (groupSize != playing.size) {
+                    groupSize = playing.size
+                    mediaSession.setMetadata(
+                        MediaMetadata.Builder()
+                            .putString(MediaMetadata.METADATA_KEY_TITLE, getString(R.string.app_name))
+                            .putString(MediaMetadata.METADATA_KEY_ARTIST, groupDescription())
+                            .build()
+                    )
+                    mediaSession.setPlaybackState(
+                        PlaybackState.Builder()
+                            .setActions(PlaybackState.ACTION_STOP)
+                            .setState(
+                                if (groupSize > 0) PlaybackState.STATE_PLAYING else PlaybackState.STATE_STOPPED,
+                                PlaybackState.PLAYBACK_POSITION_UNKNOWN,
+                                1f
+                            )
+                            .build()
+                    )
                     mediaSession.isActive = groupSize > 0
-                    if (mediaProjection != null) {
+                    if (mediaProjection != null && activeWorkers > 0) {
                         getSystemService(NotificationManager::class.java)
                             .notify(NOTIFICATION_ID, buildNotification(groupDescription()))
                     }
+                    requestTileRefresh()
+                }
+                if (hadActiveSpeakers && activeWorkers == 0 && mediaProjection != null) {
+                    shutdownSession()
                 }
             }
         }
@@ -150,62 +184,64 @@ class CastService : Service() {
             ACTION_START_PROJECTION -> {
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
                 val resultData = IntentCompat.getParcelableExtra(intent, EXTRA_RESULT_DATA, Intent::class.java)
-                if (resultCode == Activity.RESULT_OK && resultData != null) {
-                    startForegroundTyped(
-                        buildNotification("Casting audio to AirPlay speakers"),
-                        hasProjection = true
-                    )
-                    val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                    mediaProjection?.unregisterCallback(projectionCallback)
-                    val proj = mgr.getMediaProjection(resultCode, resultData)
-                    if (proj != null) {
-                        proj.registerCallback(projectionCallback, null)
-                        mediaProjection = proj
-                        try {
-                            CastOrchestrator.setProjection(proj)
-                        } catch (error: RuntimeException) {
-                            android.util.Log.e("CastService", "Playback capture could not start", error)
-                            proj.stop()
-                            return START_NOT_STICKY
-                        }
-                        acquirePerformanceLocks()
-                        _hasActiveProjection.value = true
-                        requestTileRefresh()
-                    }
+                if (resultCode != Activity.RESULT_OK || resultData == null) {
+                    if (mediaProjection == null) stopSelf()
+                    return START_NOT_STICKY
                 }
+                startProjectionForeground(buildNotification("Casting audio to speakers"))
+                val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                mediaProjection?.unregisterCallback(projectionCallback)
+                val proj = try {
+                    mgr.getMediaProjection(resultCode, resultData)
+                } catch (sec: SecurityException) {
+                    android.util.Log.e("CastService", "MediaProjection token rejected", sec)
+                    null
+                } catch (err: RuntimeException) {
+                    android.util.Log.e("CastService", "MediaProjection acquisition failed", err)
+                    null
+                }
+                if (proj == null) {
+                    CastOrchestrator.clearPendingConnects()
+                    releasePerformanceLocks()
+                    _hasActiveProjection.value = false
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                proj.registerCallback(projectionCallback, null)
+                mediaProjection = proj
+                try {
+                    CastOrchestrator.setProjection(proj) { captureErr ->
+                        android.util.Log.e("CastService", "Playback capture ended with error", captureErr)
+                        serviceScope.launch { shutdownSession() }
+                    }
+                } catch (error: RuntimeException) {
+                    android.util.Log.e("CastService", "Playback capture could not start", error)
+                    shutdownSession()
+                    return START_NOT_STICKY
+                }
+                acquirePerformanceLocks()
+                _hasActiveProjection.value = true
+                requestTileRefresh()
             }
 
             ACTION_UPDATE_STATUS -> {
                 val count = CastOrchestrator.states.value.count {
-                    it.value.first.name == "PLAYING" || it.value.first.name == "CONNECTING"
+                    it.value.first == ConnectionState.PLAYING ||
+                        it.value.first == ConnectionState.CONNECTING ||
+                        it.value.first == ConnectionState.RECONNECTING
                 }
-                if (count == 0 && mediaProjection == null) {
-                    releasePerformanceLocks()
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                if (count == 0 || mediaProjection == null) {
+                    shutdownSession()
                 } else {
-                    if (count > 0) acquirePerformanceLocks()
-                    val text = if (count > 0) {
-                        "Casting to $count speaker${if (count == 1) "" else "s"}"
-                    } else {
-                        "Audio capture ready"
-                    }
-                    startForegroundTyped(buildNotification(text), hasProjection = mediaProjection != null)
+                    acquirePerformanceLocks()
+                    val text = "Casting to $count speaker${if (count == 1) "" else "s"}"
+                    startProjectionForeground(buildNotification(text))
+                    requestTileRefresh()
                 }
-                requestTileRefresh()
             }
 
-            ACTION_STOP_ALL -> {
-                CastOrchestrator.stopAll()
-                releasePerformanceLocks()
-                mediaProjection?.unregisterCallback(projectionCallback)
-                mediaProjection?.stop()
-                mediaProjection = null
-                _hasActiveProjection.value = false
-                requestTileRefresh()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-            }
+            ACTION_STOP_ALL -> shutdownSession()
         }
         return START_NOT_STICKY
     }
@@ -221,14 +257,13 @@ class CastService : Service() {
         super.onDestroy()
     }
 
-    private fun startForegroundTyped(notification: Notification, hasProjection: Boolean) {
+    private fun startProjectionForeground(notification: Notification) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val type = if (hasProjection) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-            } else {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            }
-            startForeground(NOTIFICATION_ID, notification, type)
+            )
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
@@ -243,7 +278,7 @@ class CastService : Service() {
                     "Speaker Casting",
                     NotificationManager.IMPORTANCE_LOW
                 ).apply {
-                    description = "Active AirPlay 2 / RAOP audio routing status"
+                    description = "Active audio casting status"
                     setShowBadge(false)
                 }
                 nm.createNotificationChannel(channel)
@@ -318,10 +353,12 @@ class CastService : Service() {
         }
 
         fun stopAll(context: Context) {
+            CastOrchestrator.stopAll()
+            if (!_hasActiveProjection.value) return
             val intent = Intent(context, CastService::class.java).apply {
                 action = ACTION_STOP_ALL
             }
-            context.startService(intent)
+            runCatching { context.startService(intent) }
         }
     }
 }

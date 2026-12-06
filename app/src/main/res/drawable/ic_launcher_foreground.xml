@@ -1,0 +1,36 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Subtle inner ceiling speaker baffle plate -->
+    <path
+        android:fillColor="#06473A"
+        android:pathData="M54,28A26,26 0,1 1,28 54A26,26 0,0 1,54 28Z" />
+    <!-- Outer open acoustic ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M73.8,34.2A28,28 0,1 0,82 54"
+        android:strokeColor="#99E4CC"
+        android:strokeLineCap="round"
+        android:strokeWidth="5.2" />
+    <!-- Middle speaker suspension ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M66.7,41.3A18,18 0,1 0,72 54"
+        android:strokeColor="#D0EFE2"
+        android:strokeLineCap="round"
+        android:strokeWidth="4" />
+    <!-- Stylized crisp "L" center mark -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M48,43v18h14"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="6" />
+    <!-- Open wave accent dot at top-right gap -->
+    <path
+        android:fillColor="#99E4CC"
+        android:pathData="M78,34a3.2,3.2 0,1 0,0.01 0z" />
+</vector>

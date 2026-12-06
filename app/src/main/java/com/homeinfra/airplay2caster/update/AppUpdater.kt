@@ -33,7 +33,7 @@ object AppUpdater {
 
     fun currentVersionName(context: Context): String = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName
-    }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.3.2"
+    }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.3.3"
 
     fun normalizeVersionParts(raw: String): List<Int> {
         val cleaned = raw.trim().removePrefix("v").removePrefix("V")
@@ -143,7 +143,7 @@ object AppUpdater {
                 if (code in 300..399) {
                     val loc = conn.getHeaderField("Location")?.trim().orEmpty()
                     require(loc.isNotEmpty() && redirects++ < 5) { "Too many redirects downloading update" }
-                    urlStr = loc
+                    urlStr = URL(URL(urlStr), loc).toString()
                     continue
                 }
                 if (code !in 200..299) {

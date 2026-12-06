@@ -437,9 +437,9 @@ class RtspClient(
         }
         val headerBytes = headerOut.toByteArray()
         val headerStr = String(headerBytes, StandardCharsets.UTF_8)
-        val contentLength = headerStr.lines()
+        val contentLength = (headerStr.lines()
             .firstOrNull { it.startsWith("Content-Length:", ignoreCase = true) }
-            ?.substringAfter(":")?.trim()?.toIntOrNull() ?: 0
+            ?.substringAfter(":")?.trim()?.toIntOrNull() ?: 0).coerceAtLeast(0)
         val body = ByteArray(contentLength)
         input?.readFully(body)
         return headerBytes + body

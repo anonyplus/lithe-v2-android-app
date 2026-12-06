@@ -189,11 +189,20 @@ class ManagedSpeakerViewModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun observeEvents(device: SpeakerDevice) {
         var backoffMs = 1_000L
+        var consecutiveFailures = 0
         while (currentCoroutineContext().isActive) {
             try {
                 val ep = endpoint(device)
                 val token = credential(ep)
                 if (token == null) {
+                    consecutiveFailures = 0
+                    update(device.id) { previous ->
+                        if (!previous.paired && previous.online) {
+                            previous
+                        } else {
+                            previous.copy(online = true, paired = false, error = null)
+                        }
+                    }
                     delay(2_000)
                     continue
                 }
@@ -206,6 +215,7 @@ class ManagedSpeakerViewModel(app: Application) : AndroidViewModel(app) {
                         isCancelled = { !ctx.isActive },
                         onHardwareAudio = { hw ->
                             backoffMs = 1_000L
+                            consecutiveFailures = 0
                             update(device.id) { previous ->
                                 previous.copy(
                                     hardwareAudio = hw,
@@ -216,6 +226,8 @@ class ManagedSpeakerViewModel(app: Application) : AndroidViewModel(app) {
                             }
                         }
                     ) { snap ->
+                        backoffMs = 1_000L
+                        consecutiveFailures = 0
                         update(device.id) { previous ->
                             val last = previous.snapshot
                             val usable = last == null || last.bootId != snap.bootId || last.revision <= snap.revision
@@ -231,10 +243,12 @@ class ManagedSpeakerViewModel(app: Application) : AndroidViewModel(app) {
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
-                // Reconnect after transport failure or an expired session.
+                consecutiveFailures++
             }
             if (currentCoroutineContext().isActive) {
-                update(device.id) { it.copy(online = false, hardwareAudio = null) }
+                if (consecutiveFailures >= 2) {
+                    update(device.id) { it.copy(online = false, hardwareAudio = null) }
+                }
                 delay(backoffMs)
                 backoffMs = (backoffMs * 2).coerceAtMost(5_000L)
             }
@@ -334,6 +348,7 @@ class ManagedSpeakerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun set(device: SpeakerDevice, field: String, value: Any) {
+        val beforeSnapshot = _rooms.value[device.id]?.snapshot
         update(device.id) { prev ->
             val snap = prev.snapshot ?: return@update prev
             val existing = snap.settings[field]
@@ -343,7 +358,15 @@ class ManagedSpeakerViewModel(app: Application) : AndroidViewModel(app) {
                 )
             )
         }
-        action(device, null) { ep ->
+        action(
+            device,
+            null,
+            onFailureRollback = {
+                if (beforeSnapshot != null) {
+                    update(device.id) { it.copy(snapshot = beforeSnapshot) }
+                }
+            }
+        ) { ep ->
             val token = checkNotNull(credential(ep)) { "Pair the speaker first" }
             val adminTok = adminToken(ep)
             val result = withContext(Dispatchers.IO) {
@@ -420,11 +443,23 @@ class ManagedSpeakerViewModel(app: Application) : AndroidViewModel(app) {
                 }
             )
         }
-        setHardwareVolume(device, next)
+        setHardwareVolume(device, next, rollbackAudio = audio)
     }
 
-    fun setHardwareVolume(device: SpeakerDevice, volume: Int) =
-        action(device, "Setting amplifier volume...") { ep ->
+    fun setHardwareVolume(
+        device: SpeakerDevice,
+        volume: Int,
+        rollbackAudio: HardwareAudioSnapshot? = _rooms.value[device.id]?.hardwareAudio
+    ) =
+        action(
+            device,
+            "Setting amplifier volume...",
+            onFailureRollback = {
+                if (rollbackAudio != null) {
+                    update(device.id) { it.copy(hardwareAudio = rollbackAudio) }
+                }
+            }
+        ) { ep ->
             val token = checkNotNull(credential(ep)) { "Pair the speaker first" }
             val updated = withContext(Dispatchers.IO) {
                 SpeakerControlClient.setHardwareAudio(
@@ -444,6 +479,7 @@ class ManagedSpeakerViewModel(app: Application) : AndroidViewModel(app) {
         leftVolume: Int? = null,
         rightVolume: Int? = null
     ) {
+        val beforeAudio = _rooms.value[device.id]?.hardwareAudio
         update(device.id) { prev ->
             val cur = prev.hardwareAudio ?: return@update prev
             prev.copy(
@@ -453,7 +489,15 @@ class ManagedSpeakerViewModel(app: Application) : AndroidViewModel(app) {
                 )
             )
         }
-        action(device, "Setting speaker channel volume...") { ep ->
+        action(
+            device,
+            "Setting speaker channel volume...",
+            onFailureRollback = {
+                if (beforeAudio != null) {
+                    update(device.id) { it.copy(hardwareAudio = beforeAudio) }
+                }
+            }
+        ) { ep ->
             val token = checkNotNull(credential(ep)) { "Pair the speaker first" }
             val updated = withContext(Dispatchers.IO) {
                 SpeakerControlClient.setHardwareAudio(
@@ -847,7 +891,7 @@ class ManagedSpeakerViewModel(app: Application) : AndroidViewModel(app) {
             }
             return
         }
-        val started = pttStreamer.start(listOf(device.host to 5004))
+        val started = pttStreamer.start(listOf(device.host to device.aes67Port))
         if (started) activePttRoomId = device.id
         update(device.id) {
             it.copy(
@@ -868,7 +912,12 @@ class ManagedSpeakerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun action(device: SpeakerDevice, pending: String?, operation: suspend (Endpoint) -> String?) {
+    private fun action(
+        device: SpeakerDevice,
+        pending: String?,
+        onFailureRollback: (() -> Unit)? = null,
+        operation: suspend (Endpoint) -> String?
+    ) {
         update(device.id) { it.copy(busy = true, notice = pending ?: it.notice, error = null) }
         viewModelScope.launch {
             try {
@@ -879,6 +928,7 @@ class ManagedSpeakerViewModel(app: Application) : AndroidViewModel(app) {
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
+                onFailureRollback?.invoke()
                 val msg = error.message.orEmpty()
                 val isAdmin403 = msg.contains("HTTP 403") && msg.contains("admin", ignoreCase = true)
                 if (isAdmin403) {

@@ -83,8 +83,8 @@ class SpeakerWorker(
                 } catch (exc: Exception) {
                     if (!isActive) return@launch
                     if (!hasPlayed) {
-                        CastOrchestrator.removeFailedWorker(device.id)
                         onStateChange(device.id, ConnectionState.ERROR, exc.message ?: "Connection failed")
+                        CastOrchestrator.removeFailedWorker(device.id)
                         return@launch
                     }
                     // PTT deliberately withdraws the AirPlay receiver. Start a new

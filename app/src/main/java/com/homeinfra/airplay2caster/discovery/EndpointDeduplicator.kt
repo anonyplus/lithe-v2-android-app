@@ -49,7 +49,13 @@ class EndpointDeduplicator {
     fun upsert(raw: RawMdnsEndpoint): SpeakerDevice {
         advertisements[service(raw.serviceType, raw.serviceName)] = raw
         rebuild()
-        return devices.values.first { it.host == raw.host || (it.mac != null && it.mac == extractMac(raw)) }
+        val mac = extractMac(raw)
+        val speakerdId = raw.txt.txtValue("id")?.trim()?.takeIf { it.isNotEmpty() }
+        return devices.values.firstOrNull {
+            (raw.host.isNotBlank() && it.host == raw.host) ||
+                (mac != null && it.mac == mac) ||
+                (speakerdId != null && it.speakerdDeviceId == speakerdId)
+        } ?: devices.values.last()
     }
 
 

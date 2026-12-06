@@ -1487,16 +1487,20 @@ object SpeakerControlClient {
                 setRequestProperty("Content-Type", "application/json")
             }
         }
-        if (bodyJson != null) {
-            conn.outputStream.use { it.write(bodyJson.toByteArray(StandardCharsets.UTF_8)) }
+        try {
+            if (bodyJson != null) {
+                conn.outputStream.use { it.write(bodyJson.toByteArray(StandardCharsets.UTF_8)) }
+            }
+            val code = conn.responseCode
+            val stream: InputStream? = if (code in 200..299) conn.inputStream else conn.errorStream
+            val responseText = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                throw IllegalStateException("HTTP $code from $urlStr: ${responseText.take(200)}")
+            }
+            return responseText
+        } finally {
+            conn.disconnect()
         }
-        val code = conn.responseCode
-        val stream: InputStream? = if (code in 200..299) conn.inputStream else conn.errorStream
-        val responseText = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
-        if (code !in 200..299) {
-            throw IllegalStateException("HTTP $code from $urlStr: ${responseText.take(200)}")
-        }
-        return responseText
     }
 
     private fun createPermissiveLocalSslFactory(expectedFingerprint: String?): SSLSocketFactory {
@@ -1622,9 +1626,21 @@ object MiniJson {
                 '{' -> parseObj()
                 '[' -> parseArr()
                 '"' -> parseStr()
-                't' -> { pos += 4; true }
-                'f' -> { pos += 5; false }
-                'n' -> { pos += 4; null }
+                't' -> {
+                    require(s.startsWith("true", pos)) { "Invalid JSON literal at $pos" }
+                    pos += 4
+                    true
+                }
+                'f' -> {
+                    require(s.startsWith("false", pos)) { "Invalid JSON literal at $pos" }
+                    pos += 5
+                    false
+                }
+                'n' -> {
+                    require(s.startsWith("null", pos)) { "Invalid JSON literal at $pos" }
+                    pos += 4
+                    null
+                }
                 '-', in '0'..'9' -> parseNum()
                 else -> throw IllegalArgumentException("Unexpected JSON char '$c' at $pos")
             }
@@ -1682,7 +1698,9 @@ object MiniJson {
                             'r' -> sb.append('\r')
                             't' -> sb.append('\t')
                             'u' -> if (pos + 4 <= s.length) {
-                                sb.append(s.substring(pos, pos + 4).toInt(16).toChar())
+                                val code = s.substring(pos, pos + 4).toIntOrNull(16)
+                                    ?: throw IllegalArgumentException("Invalid unicode escape at $pos")
+                                sb.append(code.toChar())
                                 pos += 4
                             }
                             else -> sb.append(esc)

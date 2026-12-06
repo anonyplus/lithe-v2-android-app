@@ -1,6 +1,7 @@
 package com.homeinfra.airplay2caster.data
 
 import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -143,6 +144,13 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun clearSpeakerdAdminToken(deviceId: String) {
         context.dataStore.edit { it.remove(stringPreferencesKey("speakerd_admin_token_$deviceId")) }
+    }
+
+    fun observeQuickNotificationEnabled(): Flow<Boolean> =
+        context.dataStore.data.map { it[booleanPreferencesKey("quick_notification_enabled")] ?: true }
+
+    suspend fun saveQuickNotificationEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[booleanPreferencesKey("quick_notification_enabled")] = enabled }
     }
 
     fun observeSpeakerGroups(): Flow<List<SpeakerGroup>> =

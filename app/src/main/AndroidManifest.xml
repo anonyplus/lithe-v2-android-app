@@ -15,9 +15,9 @@
 
     <application
         android:allowBackup="false"
-        android:icon="@drawable/ic_speaker_cast"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
-        android:roundIcon="@drawable/ic_speaker_cast"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.AirPlay2Caster"
         android:usesCleartextTraffic="true">
@@ -35,7 +35,7 @@
         <activity
             android:name=".ui.QuickPickerActivity"
             android:excludeFromRecents="true"
-            android:exported="true"
+            android:exported="false"
             android:launchMode="singleInstance"
             android:theme="@style/Theme.AirPlay2Caster.Sheet" />
 

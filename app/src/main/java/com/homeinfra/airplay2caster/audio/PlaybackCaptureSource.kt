@@ -12,7 +12,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class PlaybackCaptureSource(
     private val projection: MediaProjection,
-    private val ringBuffer: SharedAudioRingBuffer
+    private val ringBuffer: SharedAudioRingBuffer,
+    private val onCaptureError: ((Throwable) -> Unit)? = null
 ) {
     private val running = AtomicBoolean(false)
     private var captureThread: Thread? = null
@@ -37,11 +38,21 @@ class PlaybackCaptureSource(
             AudioFormat.CHANNEL_IN_STEREO,
             AudioFormat.ENCODING_PCM_16BIT
         )
+        if (minBuf <= 0) {
+            running.set(false)
+            throw IllegalStateException("Audio playback capture buffer unsupported ($minBuf)")
+        }
         val record = AudioRecord.Builder()
             .setAudioFormat(format)
             .setBufferSizeInBytes(maxOf(minBuf, SharedAudioRingBuffer.BYTES_PER_FRAME * 8))
             .setAudioPlaybackCaptureConfig(config)
             .build()
+
+        if (record.state != AudioRecord.STATE_INITIALIZED) {
+            runCatching { record.release() }
+            running.set(false)
+            throw IllegalStateException("AudioRecord failed to initialize for playback capture")
+        }
 
         captureThread = Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
@@ -56,9 +67,15 @@ class PlaybackCaptureSource(
                         val n = record.read(chunk, read, chunk.size - read)
                         if (n < 0) {
                             Log.w("PlaybackCapture", "AudioRecord stopped with error $n")
+                            if (running.getAndSet(false)) {
+                                onCaptureError?.invoke(IllegalStateException("AudioRecord capture stopped (error $n)"))
+                            }
                             return@Thread
                         }
-                        if (n == 0) break
+                        if (n == 0) {
+                            Thread.sleep(5)
+                            break
+                        }
                         read += n
                     }
                     if (read == chunk.size) {
@@ -68,6 +85,11 @@ class PlaybackCaptureSource(
                             Log.i("PlaybackCapture", "Received non-silent PCM")
                         }
                     }
+                }
+            } catch (exc: Exception) {
+                if (running.getAndSet(false)) {
+                    Log.e("PlaybackCapture", "Audio capture crashed", exc)
+                    onCaptureError?.invoke(exc)
                 }
             } finally {
                 runCatching { record.stop() }

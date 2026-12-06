@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
 object CastOrchestrator {
@@ -25,6 +26,9 @@ object CastOrchestrator {
     private var projection: MediaProjection? = null
 
     private val workers = ConcurrentHashMap<String, SpeakerWorker>()
+    private val pendingLock = Any()
+    private val pendingQueue = mutableListOf<Pair<SpeakerDevice, String>>()
+
     private val _states = MutableStateFlow<Map<String, Pair<ConnectionState, String>>>(emptyMap())
     val states: StateFlow<Map<String, Pair<ConnectionState, String>>> = _states.asStateFlow()
 
@@ -34,14 +38,44 @@ object CastOrchestrator {
     val hasActiveWorkers: Boolean get() = workers.isNotEmpty()
     val activeSpeakerIds: Set<String> get() = workers.keys.toSet()
 
-    fun setProjection(mediaProjection: MediaProjection) {
+    fun setProjection(
+        mediaProjection: MediaProjection,
+        onCaptureError: ((Throwable) -> Unit)? = null
+    ) {
         if (projection === mediaProjection) return
-        captureSource?.stop()
+        val oldCapture = captureSource
+        captureSource = null
+        if (oldCapture != null) {
+            scope.launch(Dispatchers.IO) { oldCapture.stop() }
+        }
         projection = mediaProjection
         if (ntpServer == null) {
             ntpServer = NtpTimingServer(masterClock).apply { start() }
         }
-        captureSource = PlaybackCaptureSource(mediaProjection, ringBuffer).apply { start() }
+        captureSource = PlaybackCaptureSource(mediaProjection, ringBuffer, onCaptureError).apply { start() }
+
+        val queued = synchronized(pendingLock) {
+            val copy = pendingQueue.toList()
+            pendingQueue.clear()
+            copy
+        }
+        queued.forEach { (dev, pin) -> connectSpeaker(dev, pin) }
+    }
+
+    fun queuePendingConnects(items: List<Pair<SpeakerDevice, String>>) {
+        if (items.isEmpty()) return
+        if (projection != null) {
+            items.forEach { (dev, pin) -> connectSpeaker(dev, pin) }
+            return
+        }
+        synchronized(pendingLock) {
+            pendingQueue.clear()
+            pendingQueue.addAll(items)
+        }
+    }
+
+    fun clearPendingConnects() {
+        synchronized(pendingLock) { pendingQueue.clear() }
     }
 
     fun connectSpeaker(device: SpeakerDevice, pin: String = "3939") {
@@ -103,16 +137,24 @@ object CastOrchestrator {
     }
 
     fun stopAll() {
-        workers.values.forEach { it.stop() }
+        clearPendingConnects()
+        val oldWorkers = workers.values.toList()
         workers.clear()
         _states.value = emptyMap()
         _volumes.value = emptyMap()
-        captureSource?.stop()
+        val oldCapture = captureSource
         captureSource = null
-        runCatching { projection?.stop() }
+        val oldProj = projection
         projection = null
-        ntpServer?.stop()
+        val oldNtp = ntpServer
         ntpServer = null
+
+        scope.launch(Dispatchers.IO) {
+            oldWorkers.forEach { runCatching { it.stop() } }
+            oldCapture?.let { runCatching { it.stop() } }
+            oldProj?.let { runCatching { it.stop() } }
+            oldNtp?.let { runCatching { it.stop() } }
+        }
     }
 }
 

@@ -2,7 +2,7 @@ package com.homeinfra.airplay2caster.ui
 
 import android.Manifest
 import android.app.Activity
-import android.content.Context
+import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
@@ -21,9 +21,15 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,9 +42,11 @@ import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speaker
+import androidx.compose.material.icons.filled.SpeakerGroup
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -50,6 +58,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -64,6 +73,12 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+
+private enum class HomeTab(val label: String) {
+    SPEAKERS("Speakers"),
+    GROUPS("Groups"),
+    INTERCOM("Intercom")
+}
 
 class MainActivity : ComponentActivity() {
     private val cast: CastViewModel by viewModels()
@@ -169,8 +184,11 @@ private fun SpeakerHome(
     var roomId by rememberSaveable { mutableStateOf<String?>(null) }
     val room = speakers.firstOrNull { it.id == roomId }
     LaunchedEffect(room) { onActiveRoomChanged(room) }
+    var selectedTabOrdinal by rememberSaveable { mutableIntStateOf(HomeTab.SPEAKERS.ordinal) }
+    val selectedTab = HomeTab.entries.getOrElse(selectedTabOrdinal) { HomeTab.SPEAKERS }
     var showRoomSettings by rememberSaveable(roomId) { mutableStateOf(false) }
     var showHomeAssistant by rememberSaveable { mutableStateOf(false) }
+    var showAppSettings by rememberSaveable { mutableStateOf(false) }
     var captureDenied by rememberSaveable { mutableStateOf(false) }
     val capture = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val data = result.data
@@ -181,7 +199,11 @@ private fun SpeakerHome(
             captureDenied = true
         }
     }
-    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted && cast.quickNotificationEnabled.value) {
+            cast.setQuickNotificationEnabled(true)
+        }
+    }
     val audioPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
             val projection = context.getSystemService(MediaProjectionManager::class.java)
@@ -195,6 +217,7 @@ private fun SpeakerHome(
     val isPttActive by cast.isPttActive.collectAsStateWithLifecycle()
     val pttStatus by cast.pttStatus.collectAsStateWithLifecycle()
     val speakerGroups by cast.speakerGroups.collectAsStateWithLifecycle()
+    val quickNotifEnabled by cast.quickNotificationEnabled.collectAsStateWithLifecycle()
     val allRooms by management.rooms.collectAsStateWithLifecycle()
     val batchPairingBusy by management.batchPairingBusy.collectAsStateWithLifecycle()
     val batchPairingStatus by management.batchPairingStatus.collectAsStateWithLifecycle()
@@ -212,7 +235,8 @@ private fun SpeakerHome(
         {
             captureDenied = false
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                PackageManager.PERMISSION_GRANTED
+            ) {
                 val projection = context.getSystemService(MediaProjectionManager::class.java)
                 capture.launch(projection.createScreenCaptureIntent())
             } else {
@@ -233,18 +257,28 @@ private fun SpeakerHome(
         managedSpeakersList.filter { allRooms[it.id]?.paired != true }
     }
 
-    BackHandler(roomId != null || showHomeAssistant) {
+    val isSubScreen = roomId != null || showHomeAssistant
+    BackHandler(isSubScreen) {
         if (showHomeAssistant) showHomeAssistant = false else roomId = null
     }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(if (showHomeAssistant) "Home Assistant" else room?.name ?: "Speakers",
-                        fontWeight = FontWeight.SemiBold)
+                    Text(
+                        when {
+                            showHomeAssistant -> "Home Assistant"
+                            room != null -> room.name
+                            else -> "Lithe Open"
+                        },
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 },
                 navigationIcon = {
-                    if (roomId != null || showHomeAssistant) {
+                    if (isSubScreen) {
                         IconButton(onClick = {
                             if (showHomeAssistant) showHomeAssistant = false else roomId = null
                         }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to speakers") }
@@ -266,7 +300,7 @@ private fun SpeakerHome(
                                 Icon(Icons.Default.Settings, contentDescription = "Speaker Settings")
                             }
                         }
-                    } else if (roomId == null && !showHomeAssistant) {
+                    } else if (!isSubScreen) {
                         if (managedSpeakersList.isNotEmpty()) {
                             IconButton(onClick = {
                                 management.clearBatchPairingStatus()
@@ -278,10 +312,46 @@ private fun SpeakerHome(
                         IconButton(onClick = { cast.rescanSpeakers() }) {
                             Icon(Icons.Default.Refresh, contentDescription = "Refresh speakers")
                         }
-                        TextButton(onClick = { showHomeAssistant = true }) { Text("Home Assistant") }
+                        IconButton(onClick = { showAppSettings = true }) {
+                            Icon(Icons.Default.Settings, contentDescription = "App Settings")
+                        }
                     }
                 }
             )
+        },
+        bottomBar = {
+            if (!isSubScreen) {
+                NavigationBar {
+                    NavigationBarItem(
+                        selected = selectedTab == HomeTab.SPEAKERS,
+                        onClick = { selectedTabOrdinal = HomeTab.SPEAKERS.ordinal },
+                        icon = { Icon(Icons.Default.Speaker, contentDescription = null) },
+                        label = {
+                            Text(
+                                if (activeCount > 0) "Speakers ($activeCount)" else "Speakers"
+                            )
+                        }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == HomeTab.GROUPS,
+                        onClick = { selectedTabOrdinal = HomeTab.GROUPS.ordinal },
+                        icon = { Icon(Icons.Default.SpeakerGroup, contentDescription = null) },
+                        label = {
+                            Text(
+                                if (speakerGroups.isNotEmpty()) "Groups (${speakerGroups.size})" else "Groups"
+                            )
+                        }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == HomeTab.INTERCOM,
+                        onClick = { selectedTabOrdinal = HomeTab.INTERCOM.ordinal },
+                        icon = { Icon(Icons.Default.Mic, contentDescription = null) },
+                        label = {
+                            Text(if (isPttActive) "Intercom • Live" else "Intercom")
+                        }
+                    )
+                }
+            }
         }
     ) { insets ->
         when {
@@ -299,480 +369,69 @@ private fun SpeakerHome(
                 modifier = Modifier.padding(insets)
             )
             roomId != null -> Text("Speaker is offline", Modifier.padding(insets).padding(24.dp))
-            else -> LazyColumn(
-                modifier = Modifier.padding(insets),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                updateInfo?.let { info ->
-                    item(key = "app_update_banner", contentType = "update") {
-                        Card(
-                            shape = RoundedCornerShape(20.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
-                        ) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    "App Update Available (v${info.versionName})",
-                                    style = MaterialTheme.typography.titleMedium
-                                )
-                                if (info.releaseNotes.isNotBlank()) {
-                                    Text(
-                                        info.releaseNotes.lineSequence().take(3).joinToString("\n"),
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
-                                }
-                                updateProgress?.let { pct ->
-                                    LinearProgressIndicator(
-                                        progress = { (pct / 100f).coerceIn(0f, 1f) },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    Text("Downloading APK: $pct%", style = MaterialTheme.typography.bodySmall)
-                                }
-                                if (!updateMessage.isNullOrBlank() && updateProgress == null) {
-                                    Text(updateMessage!!, style = MaterialTheme.typography.bodySmall)
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        onClick = cast::downloadAndInstallUpdate,
-                                        enabled = !updateBusy
-                                    ) {
-                                        Text(if (updateBusy) "Updating..." else "Download & Install")
-                                    }
-                                    TextButton(
-                                        onClick = cast::dismissUpdate,
-                                        enabled = !updateBusy
-                                    ) {
-                                        Text("Later")
-                                    }
-                                }
-                            }
-                        }
+            selectedTab == HomeTab.SPEAKERS -> SpeakersGridTab(
+                insets = insets,
+                cast = cast,
+                management = management,
+                sortedSpeakers = sortedSpeakers,
+                unpairedCount = unpairedManagedList.size,
+                activeCount = activeCount,
+                isPttActive = isPttActive,
+                pttTargets = pttTargets,
+                captureDenied = captureDenied,
+                updateInfo = updateInfo,
+                updateBusy = updateBusy,
+                updateProgress = updateProgress,
+                updateMessage = updateMessage,
+                onRequestNotificationPermission = {
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
                     }
+                },
+                onRequestProjection = requestProjectionCapture,
+                onOpenRoom = { roomId = it },
+                onOpenBatchPair = {
+                    management.clearBatchPairingStatus()
+                    showBatchPairDialog = true
                 }
-                item(key = "phone_audio_card", contentType = "header") {
-                    val sendingSpeakers = remember(sortedSpeakers) { sortedSpeakers.filter { it.state.isSending() } }
-                    val activeGroup = buildList {
-                        sendingSpeakers.forEach { sp ->
-                            key(sp.id) {
-                                val hw = if (sp.speakerdPort != null) managedRoomOverview(sp.id, management)?.hardwareAudio else null
-                                val masterLinked = hw != null && (hw.outputMode !in listOf(null, 1, 4) || hw.channelsLinked)
-                                val currentVol = if (masterLinked) hw!!.volume else (sp.volume * 100f).roundToInt()
-                                add(Triple(sp, masterLinked, currentVol))
-                            }
-                        }
-                    }
-                    Card(
-                        shape = RoundedCornerShape(24.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+            )
+            selectedTab == HomeTab.GROUPS -> GroupsTab(
+                insets = insets,
+                cast = cast,
+                sortedSpeakers = sortedSpeakers,
+                speakerGroups = speakerGroups,
+                onNewGroup = {
+                    editingGroup = null
+                    showGroupEditor = true
+                },
+                onEditGroup = { group ->
+                    editingGroup = group
+                    showGroupEditor = true
+                },
+                onRequestProjection = requestProjectionCapture
+            )
+            selectedTab == HomeTab.INTERCOM -> IntercomTab(
+                insets = insets,
+                cast = cast,
+                management = management,
+                sortedSpeakers = sortedSpeakers,
+                speakerGroups = speakerGroups,
+                isPttActive = isPttActive,
+                pttTargets = pttTargets,
+                pttStatus = pttStatus,
+                onRequestMicAndToggle = {
+                    if (isPttActive || ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                        PackageManager.PERMISSION_GRANTED
                     ) {
-                        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Default.Cast, contentDescription = null)
-                            Text("Phone audio", style = MaterialTheme.typography.headlineMedium)
-                            Text(if (activeCount == 0) "Choose a speaker to listen."
-                                else "$activeCount selected | Add another speaker to join the session.")
-                            if (activeGroup.size >= 2) {
-                                GroupVolumeControl(
-                                    title = "Group volume",
-                                    speakerVolumes = activeGroup.map { it.first.id to it.third },
-                                    enabled = true,
-                                    onApplyTargets = { targets ->
-                                        activeGroup.forEach { (sp, useHw, _) ->
-                                            val target = targets[sp.id] ?: return@forEach
-                                            if (useHw) {
-                                                management.setHardwareVolume(sp, target)
-                                            } else {
-                                                cast.setVolume(sp.id, target / 100f)
-                                            }
-                                        }
-                                    }
-                                )
-                            }
-                            if (activeCount > 0) Button(onClick = cast::stopAll) { Text("Stop casting") }
-                            if (captureDenied) Text("Audio capture permission is needed to start casting.")
-                            if (activeCount > 0 && Build.VERSION.SDK_INT >= 33 &&
-                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-                                    android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                                TextButton(onClick = { notifications.launch(Manifest.permission.POST_NOTIFICATIONS) }) {
-                                    Text("Enable notification controls")
-                                }
-                            }
-                        }
+                        cast.togglePtt()
+                    } else {
+                        pttPermission.launch(Manifest.permission.RECORD_AUDIO)
                     }
                 }
-                if (sortedSpeakers.any { it.speakerdPort != null }) {
-                    item(key = "multi_ptt_card", contentType = "ptt") {
-                        val managedSpeakers = remember(sortedSpeakers) { sortedSpeakers.filter { it.speakerdPort != null } }
-                        val managedIds = remember(managedSpeakers) { managedSpeakers.map { it.id }.toSet() }
-                        val connectedPttSpeakers = remember(managedSpeakers, pttTargets) {
-                            if (pttTargets == null) managedSpeakers else managedSpeakers.filter { it.id in pttTargets!! }
-                        }
-                        val selectedCount = connectedPttSpeakers.size
-                        Card(
-                            shape = RoundedCornerShape(20.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
-                        ) {
-                            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("Multi-Room Push-to-Talk", style = MaterialTheme.typography.titleMedium)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        TextButton(
-                                            onClick = cast::selectAllPttTargets,
-                                            enabled = !isPttActive && pttTargets != null,
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                                        ) { Text("All") }
-                                        TextButton(
-                                            onClick = cast::clearPttTargets,
-                                            enabled = !isPttActive && selectedCount > 0,
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                                        ) { Text("Clear") }
-                                    }
-                                }
-                                Text(
-                                    pttStatus,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                FlowRow(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    managedSpeakers.forEach { sp ->
-                                        val selected = pttTargets == null || sp.id in pttTargets!!
-                                        FilterChip(
-                                            selected = selected,
-                                            onClick = { if (!isPttActive) cast.togglePttTarget(sp.id, managedIds) },
-                                            enabled = !isPttActive,
-                                            label = { Text(sp.name) }
-                                        )
-                                    }
-                                }
-                                val lockedPttTargets = buildList {
-                                    connectedPttSpeakers.forEach { sp ->
-                                        key(sp.id) {
-                                            val ov = managedRoomOverview(sp.id, management)
-                                            if (ov?.hardwareAudio?.isHighPriority == true && !ov.adminUnlocked) {
-                                                add(sp)
-                                            }
-                                        }
-                                    }
-                                }
-                                if (lockedPttTargets.isNotEmpty() && !isPttActive) {
-                                    Text(
-                                        "Push-to-Talk locked on ${lockedPttTargets.joinToString { it.name }} (High-Priority playback active)",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.error
-                                    )
-                                }
-                                Button(
-                                    onClick = {
-                                        if (isPttActive || ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                                            android.content.pm.PackageManager.PERMISSION_GRANTED
-                                        ) {
-                                            cast.togglePtt()
-                                        } else {
-                                            pttPermission.launch(Manifest.permission.RECORD_AUDIO)
-                                        }
-                                    },
-                                    enabled = isPttActive || (selectedCount > 0 && lockedPttTargets.isEmpty()),
-                                    colors = if (isPttActive) {
-                                        ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                                    } else {
-                                        ButtonDefaults.buttonColors()
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(if (isPttActive) "Stop Push-to-Talk" else "Push-to-Talk ($selectedCount speaker(s))")
-                                }
-                                if (isPttActive && connectedPttSpeakers.isNotEmpty()) {
-                                    val pttSpeakerStates = buildList {
-                                        connectedPttSpeakers.forEach { sp ->
-                                            key(sp.id) {
-                                                add(sp to managedRoomOverview(sp.id, management)?.hardwareAudio)
-                                            }
-                                        }
-                                    }
-                                    val masterPairedPtt = pttSpeakerStates.mapNotNull { (sp, hw) ->
-                                        if (hw != null && (hw.outputMode !in listOf(null, 1, 4) || hw.channelsLinked)) {
-                                            sp to hw
-                                        } else {
-                                            null
-                                        }
-                                    }
-                                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                                    if (masterPairedPtt.size >= 2) {
-                                        GroupVolumeControl(
-                                            title = "Group PTT volume",
-                                            speakerVolumes = masterPairedPtt.map { (sp, hw) -> sp.id to hw.volume },
-                                            enabled = true,
-                                            onApplyTargets = { targets ->
-                                                masterPairedPtt.forEach { (sp, _) ->
-                                                    targets[sp.id]?.let { management.setHardwareVolume(sp, it) }
-                                                }
-                                            }
-                                        )
-                                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                                    }
-                                    Text("Connected speaker volumes", style = MaterialTheme.typography.labelLarge)
-                                    pttSpeakerStates.forEach { (sp, hwAudio) ->
-                                        key(sp.id) {
-                                            if (hwAudio != null) {
-                                                val masterEnabled = hwAudio.outputMode !in listOf(null, 1, 4) ||
-                                                    hwAudio.channelsLinked
-                                                var level by remember(sp.id) { mutableFloatStateOf(hwAudio.volume.toFloat()) }
-                                                var dragging by remember(sp.id) { mutableStateOf(false) }
-                                                LaunchedEffect(hwAudio.volume) {
-                                                    if (!dragging) level = hwAudio.volume.toFloat()
-                                                }
-                                                Column(
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
-                ) {
-                                                    Row(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                    ) {
-                                                        Text(
-                                                            sp.name,
-                                                            style = MaterialTheme.typography.bodyMedium,
-                                                            modifier = Modifier.weight(1f)
-                                                        )
-                                                        OutlinedButton(
-                                                            onClick = { management.stepHardwareVolume(sp, -5) },
-                                                            enabled = masterEnabled,
-                                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
-                                                        ) { Text("-") }
-                                                        Text("${level.roundToInt()}%", style = MaterialTheme.typography.bodyMedium)
-                                                        OutlinedButton(
-                                                            onClick = { management.stepHardwareVolume(sp, 5) },
-                                                            enabled = masterEnabled,
-                                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
-                                                        ) { Text("+") }
-                                                    }
-                                                    Slider(
-                                                        value = level,
-                                                        onValueChange = {
-                                                            dragging = true
-                                                            level = it
-                                                        },
-                                                        onValueChangeFinished = {
-                                                            dragging = false
-                                                            management.setHardwareVolume(sp, level.roundToInt())
-                                                        },
-                                                        valueRange = 0f..100f,
-                                                        enabled = masterEnabled
-                                                    )
-                                                }
-                                            } else {
-                                                Text(
-                                                    "${sp.name}: Open Controls to pair for volume",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if (unpairedManagedList.size >= 2) {
-                    item(key = "batch_pair_card", contentType = "batch_pair") {
-                        Card(
-                            shape = RoundedCornerShape(20.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text("Batch Management Pairing", style = MaterialTheme.typography.titleMedium)
-                                    Text(
-                                        "${unpairedManagedList.size} speakers need management pairing — enter the PIN once to pair them together.",
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
-                                }
-                                Button(onClick = {
-                                    management.clearBatchPairingStatus()
-                                    showBatchPairDialog = true
-                                }) {
-                                    Text("Pair All")
-                                }
-                            }
-                        }
-                    }
-                }
-                if (sortedSpeakers.isNotEmpty() || speakerGroups.isNotEmpty()) {
-                    item(key = "speaker_groups_card", contentType = "groups") {
-                        Card(
-                            shape = RoundedCornerShape(20.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
-                        ) {
-                            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("Speaker Groups", style = MaterialTheme.typography.titleMedium)
-                                    TextButton(
-                                        onClick = {
-                                            editingGroup = null
-                                            showGroupEditor = true
-                                        },
-                                        enabled = sortedSpeakers.isNotEmpty(),
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                                    ) {
-                                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.padding(end = 4.dp))
-                                        Text("New Group")
-                                    }
-                                }
-                                if (speakerGroups.isEmpty()) {
-                                    Text(
-                                        "Create saved room groups to cast or stop multiple speakers with one tap.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                } else {
-                                    speakerGroups.forEach { group ->
-                                        key(group.id) {
-                                            val onlineMembers = group.speakerIds.mapNotNull { id ->
-                                                sortedSpeakers.firstOrNull { it.id == id }
-                                            }
-                                            val allSending = onlineMembers.isNotEmpty() &&
-                                                onlineMembers.all { it.state.isSending() }
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Column(Modifier.weight(1f)) {
-                                                    Text(group.name, style = MaterialTheme.typography.titleSmall)
-                                                    val names = onlineMembers.joinToString(", ") { it.name }
-                                                    Text(
-                                                        if (onlineMembers.isEmpty()) "${group.speakerIds.size} saved speaker(s) (offline)"
-                                                        else "${onlineMembers.size}/${group.speakerIds.size} online: $names",
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                }
-                                                IconButton(onClick = {
-                                                    editingGroup = group
-                                                    showGroupEditor = true
-                                                }) {
-                                                    Icon(Icons.Default.Edit, contentDescription = "Edit ${group.name}")
-                                                }
-                                                IconButton(onClick = { cast.deleteSpeakerGroup(group.id) }) {
-                                                    Icon(Icons.Default.Delete, contentDescription = "Delete ${group.name}")
-                                                }
-                                                FilledTonalButton(
-                                                    onClick = { cast.toggleGroupCast(group, requestProjectionCapture) },
-                                                    enabled = onlineMembers.isNotEmpty()
-                                                ) {
-                                                    Text(if (allSending) "Stop" else "Cast")
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if (sortedSpeakers.isEmpty()) {
-                    item(key = "looking", contentType = "empty") { Text("Looking for speakers on this Wi-Fi network", Modifier.padding(4.dp)) }
-                }
-                items(
-                    sortedSpeakers,
-                    key = { it.id },
-                    contentType = { "speaker" }
-                ) { speaker ->
-                    val latestSpeaker by rememberUpdatedState(speaker)
-                    val roomOverview = managedRoomOverview(speaker.id, management)
-                    val hardwareAudio = roomOverview?.hardwareAudio
-                    val pttLive = isPttActive && speaker.speakerdPort != null &&
-                        (pttTargets == null || speaker.id in pttTargets!!)
-                    val btStatusLabel = remember(speaker.name, hardwareAudio?.bluetoothConnected,
-                        hardwareAudio?.bluetoothPeerName, hardwareAudio?.bluetoothPeerAddr,
-                        hardwareAudio?.bluetoothLocalAddr) {
-                        formatBluetoothConnectionStatus(context, speaker.name, hardwareAudio)
-                    }
-                    val onToggle = remember(speaker.id) {
-                        {
-                            captureDenied = false
-                            cast.toggleSpeaker(latestSpeaker) {
-                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                                    android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                                    val projection = context.getSystemService(MediaProjectionManager::class.java)
-                                    capture.launch(projection.createScreenCaptureIntent())
-                                } else {
-                                    audioPermission.launch(Manifest.permission.RECORD_AUDIO)
-                                }
-                            }
-                        }
-                    }
-                    val onVolume = remember(speaker.id) { { v: Float -> cast.setVolume(speaker.id, v) } }
-                    val onTrim = remember(speaker.id) { { t: Int -> cast.setSyncTrim(speaker.id, t) } }
-                    val onManage = remember(speaker.id) { { roomId = speaker.id } }
-                    val onHardwareVolume = remember(speaker.id) { { level: Int -> management.setHardwareVolume(latestSpeaker, level) } }
-                    SpeakerCard(
-                        device = speaker,
-                        btStatusLabel = btStatusLabel,
-                        onToggle = onToggle,
-                        onVolume = onVolume,
-                        onTrim = onTrim,
-                        onManage = onManage,
-                        roomOverview = roomOverview,
-                        pttLive = pttLive,
-                        hardwareAudio = hardwareAudio,
-                        hardwareMasterEnabled = hardwareAudio?.outputMode !in listOf(null, 1, 4) ||
-                            hardwareAudio?.channelsLinked != false,
-                        onHardwareVolume = onHardwareVolume
-                    )
-                }
-                item(key = "app_update_footer", contentType = "footer") {
-                    Card(
-                        shape = RoundedCornerShape(20.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    "LiFi V2 Controller v${cast.currentVersionName}",
-                                    style = MaterialTheme.typography.titleSmall
-                                )
-                                Text(
-                                    updateMessage ?: "Updates from GitHub (anonyplus/lithe-v2-android-app)",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = { cast.checkForAppUpdate(manual = true) },
-                                enabled = !updateBusy
-                            ) {
-                                Text(if (updateBusy) "Checking..." else "Check Updates")
-                            }
-                        }
-                    }
-                }
-            }
+            )
         }
     }
+
     pinDevice?.let { device ->
         PinEntryDialog(device, onSubmit = { cast.submitPin(device, it) }, onDismiss = cast::dismissPinPrompt)
     }
@@ -801,6 +460,756 @@ private fun SpeakerHome(
             }
         )
     }
+    if (showAppSettings) {
+        AppSettingsDialog(
+            versionName = cast.currentVersionName,
+            quickNotifEnabled = quickNotifEnabled,
+            unpairedCount = unpairedManagedList.size,
+            updateBusy = updateBusy,
+            updateMessage = updateMessage,
+            hasPendingUpdate = updateInfo != null,
+            onToggleQuickNotif = { enable ->
+                if (enable && Build.VERSION.SDK_INT >= 33 &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    cast.setQuickNotificationEnabled(true)
+                    notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    cast.setQuickNotificationEnabled(enable)
+                }
+            },
+            onOpenBatchPair = {
+                showAppSettings = false
+                management.clearBatchPairingStatus()
+                showBatchPairDialog = true
+            },
+            onOpenHomeAssistant = {
+                showAppSettings = false
+                showHomeAssistant = true
+            },
+            onCheckUpdate = { cast.checkForAppUpdate(manual = true) },
+            onInstallUpdate = {
+                showAppSettings = false
+                cast.downloadAndInstallUpdate()
+            },
+            onDismiss = { showAppSettings = false }
+        )
+    }
+}
+
+@Composable
+private fun SpeakersGridTab(
+    insets: PaddingValues,
+    cast: CastViewModel,
+    management: ManagedSpeakerViewModel,
+    sortedSpeakers: List<SpeakerDevice>,
+    unpairedCount: Int,
+    activeCount: Int,
+    isPttActive: Boolean,
+    pttTargets: Set<String>?,
+    captureDenied: Boolean,
+    updateInfo: com.homeinfra.airplay2caster.update.AppUpdateInfo?,
+    updateBusy: Boolean,
+    updateProgress: Int?,
+    updateMessage: String?,
+    onRequestNotificationPermission: () -> Unit,
+    onRequestProjection: () -> Unit,
+    onOpenRoom: (String) -> Unit,
+    onOpenBatchPair: () -> Unit
+) {
+    val context = LocalContext.current
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(minSize = 164.dp),
+        modifier = Modifier.padding(insets),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        updateInfo?.let { info ->
+            item(key = "app_update_banner", span = { GridItemSpan(maxLineSpan) }) {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "App Update Available (v${info.versionName})",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        if (info.releaseNotes.isNotBlank()) {
+                            Text(
+                                info.releaseNotes.lineSequence().take(3).joinToString("\n"),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        updateProgress?.let { pct ->
+                            LinearProgressIndicator(
+                                progress = { (pct / 100f).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text("Downloading APK: $pct%", style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (!updateMessage.isNullOrBlank() && updateProgress == null) {
+                            Text(updateMessage, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = cast::downloadAndInstallUpdate,
+                                enabled = !updateBusy
+                            ) {
+                                Text(if (updateBusy) "Updating..." else "Download & Install")
+                            }
+                            TextButton(
+                                onClick = cast::dismissUpdate,
+                                enabled = !updateBusy
+                            ) {
+                                Text("Later")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (activeCount > 0 || captureDenied) {
+            item(key = "active_cast_bar", span = { GridItemSpan(maxLineSpan) }) {
+                val sendingSpeakers = remember(sortedSpeakers) { sortedSpeakers.filter { it.state.isSending() } }
+                val activeGroup = buildList {
+                    sendingSpeakers.forEach { sp ->
+                        key(sp.id) {
+                            val hw = if (sp.speakerdPort != null) managedRoomOverview(sp.id, management)?.hardwareAudio else null
+                            val masterLinked = hw != null && (hw.outputMode !in listOf(null, 1, 4) || hw.channelsLinked)
+                            val currentVol = if (masterLinked) hw!!.volume else (sp.volume * 100f).roundToInt()
+                            add(Triple(sp, masterLinked, currentVol))
+                        }
+                    }
+                }
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.Cast, contentDescription = null)
+                                Text(
+                                    if (activeCount == 0) "Audio capture denied"
+                                    else "Casting to $activeCount speaker${if (activeCount == 1) "" else "s"}",
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                            }
+                            if (activeCount > 0) {
+                                FilledTonalButton(onClick = cast::stopAll) {
+                                    Text("Stop All")
+                                }
+                            }
+                        }
+                        if (activeGroup.size >= 2) {
+                            GroupVolumeControl(
+                                title = "Group volume",
+                                speakerVolumes = activeGroup.map { it.first.id to it.third },
+                                enabled = true,
+                                onApplyTargets = { targets ->
+                                    activeGroup.forEach { (sp, useHw, _) ->
+                                        val target = targets[sp.id] ?: return@forEach
+                                        if (useHw) {
+                                            management.setHardwareVolume(sp, target)
+                                        } else {
+                                            cast.setVolume(sp.id, target / 100f)
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                        if (captureDenied) {
+                            Text(
+                                "Audio capture permission is needed to start casting.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        if (activeCount > 0 && Build.VERSION.SDK_INT >= 33 &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                            PackageManager.PERMISSION_GRANTED
+                        ) {
+                            TextButton(onClick = onRequestNotificationPermission) {
+                                Text("Enable notification controls")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (unpairedCount >= 2) {
+            item(key = "batch_pair_card", span = { GridItemSpan(maxLineSpan) }) {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("Batch Management Pairing", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "$unpairedCount speakers need pairing — enter the PIN once.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Button(onClick = onOpenBatchPair) {
+                            Text("Pair All")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (sortedSpeakers.isEmpty()) {
+            item(key = "looking", span = { GridItemSpan(maxLineSpan) }) {
+                Text(
+                    "Looking for speakers on this Wi-Fi network...",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
+
+        gridItems(
+            sortedSpeakers,
+            key = { it.id },
+            contentType = { "speaker_grid" }
+        ) { speaker ->
+            val latestSpeaker by rememberUpdatedState(speaker)
+            val roomOverview = managedRoomOverview(speaker.id, management)
+            val hardwareAudio = roomOverview?.hardwareAudio
+            val pttLive = isPttActive && speaker.speakerdPort != null &&
+                (pttTargets == null || speaker.id in pttTargets)
+            val onToggle = remember(speaker.id) {
+                { cast.toggleSpeaker(latestSpeaker, onRequestProjection) }
+            }
+            val onVolume = remember(speaker.id) { { v: Float -> cast.setVolume(speaker.id, v) } }
+            val onTrim = remember(speaker.id) { { t: Int -> cast.setSyncTrim(speaker.id, t) } }
+            val onManage = remember(speaker.id) { { onOpenRoom(speaker.id) } }
+            val onHardwareVolume = remember(speaker.id) {
+                { level: Int -> management.setHardwareVolume(latestSpeaker, level) }
+            }
+            SpeakerGridCard(
+                device = speaker,
+                onToggle = onToggle,
+                onVolume = onVolume,
+                onTrim = onTrim,
+                onManage = onManage,
+                roomOverview = roomOverview,
+                pttLive = pttLive,
+                hardwareAudio = hardwareAudio,
+                hardwareMasterEnabled = hardwareAudio?.outputMode !in listOf(null, 1, 4) ||
+                    hardwareAudio?.channelsLinked != false,
+                onHardwareVolume = onHardwareVolume
+            )
+        }
+    }
+}
+
+@Composable
+private fun GroupsTab(
+    insets: PaddingValues,
+    cast: CastViewModel,
+    sortedSpeakers: List<SpeakerDevice>,
+    speakerGroups: List<SpeakerGroup>,
+    onNewGroup: () -> Unit,
+    onEditGroup: (SpeakerGroup) -> Unit,
+    onRequestProjection: () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.padding(insets),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item(key = "groups_header") {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Saved Speaker Groups", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Cast or stop multiple rooms in one tap.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Button(
+                        onClick = onNewGroup,
+                        enabled = sortedSpeakers.isNotEmpty()
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.padding(end = 4.dp))
+                        Text("New")
+                    }
+                }
+            }
+        }
+
+        if (speakerGroups.isEmpty()) {
+            item(key = "groups_empty") {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("No groups yet", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Tap New above to save a room set (for example Downstairs or Whole House). Saved groups also show up in Quick Picker and Intercom presets.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        } else {
+            items(speakerGroups, key = { it.id }) { group ->
+                val onlineMembers = group.speakerIds.mapNotNull { id ->
+                    sortedSpeakers.firstOrNull { it.id == id }
+                }
+                val allSending = onlineMembers.isNotEmpty() && onlineMembers.all { it.state.isSending() }
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(group.name, style = MaterialTheme.typography.titleMedium)
+                                val names = onlineMembers.joinToString(", ") { it.name }
+                                Text(
+                                    if (onlineMembers.isEmpty()) "${group.speakerIds.size} saved speaker(s) (offline)"
+                                    else "${onlineMembers.size}/${group.speakerIds.size} online: $names",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = { onEditGroup(group) }) {
+                                Icon(Icons.Default.Edit, contentDescription = "Edit ${group.name}")
+                            }
+                            IconButton(onClick = { cast.deleteSpeakerGroup(group.id) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Delete ${group.name}")
+                            }
+                        }
+                        FilledTonalButton(
+                            onClick = { cast.toggleGroupCast(group, onRequestProjection) },
+                            enabled = onlineMembers.isNotEmpty(),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (allSending) "Stop ${group.name}" else "Cast to ${group.name}")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun IntercomTab(
+    insets: PaddingValues,
+    cast: CastViewModel,
+    management: ManagedSpeakerViewModel,
+    sortedSpeakers: List<SpeakerDevice>,
+    speakerGroups: List<SpeakerGroup>,
+    isPttActive: Boolean,
+    pttTargets: Set<String>?,
+    pttStatus: String,
+    onRequestMicAndToggle: () -> Unit
+) {
+    val managedSpeakers = remember(sortedSpeakers) { sortedSpeakers.filter { it.speakerdPort != null } }
+    val managedIds = remember(managedSpeakers) { managedSpeakers.map { it.id }.toSet() }
+    val connectedPttSpeakers = remember(managedSpeakers, pttTargets) {
+        if (pttTargets == null) managedSpeakers else managedSpeakers.filter { it.id in pttTargets }
+    }
+    val selectedCount = connectedPttSpeakers.size
+    val pttSpeakerOverviews = buildList {
+        connectedPttSpeakers.forEach { sp ->
+            key(sp.id) {
+                add(sp to managedRoomOverview(sp.id, management))
+            }
+        }
+    }
+    val lockedPttTargets = pttSpeakerOverviews.mapNotNull { (sp, ov) ->
+        if (ov?.hardwareAudio?.isHighPriority == true && !ov.adminUnlocked) sp else null
+    }
+    val pttSpeakerStates = pttSpeakerOverviews.map { (sp, ov) -> sp to ov?.hardwareAudio }
+
+    LazyColumn(
+        modifier = Modifier.padding(insets),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (managedSpeakers.isEmpty()) {
+            item(key = "ptt_empty") {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+                ) {
+                    Text(
+                        "No managed Lithe speakers found on Wi-Fi yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(20.dp)
+                    )
+                }
+            }
+        } else {
+            item(key = "ptt_control_card") {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("Multi-Room Push-to-Talk", style = MaterialTheme.typography.titleMedium)
+                        Text(pttStatus, style = MaterialTheme.typography.bodySmall)
+                        if (lockedPttTargets.isNotEmpty() && !isPttActive) {
+                            Text(
+                                "Locked on ${lockedPttTargets.joinToString { it.name }} (High-Priority playback active)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        Button(
+                            onClick = onRequestMicAndToggle,
+                            enabled = isPttActive || (selectedCount > 0 && lockedPttTargets.isEmpty()),
+                            colors = if (isPttActive) {
+                                ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                            } else {
+                                ButtonDefaults.buttonColors()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                if (isPttActive) "Stop Push-to-Talk ($selectedCount)"
+                                else "Push-to-Talk ($selectedCount speaker${if (selectedCount == 1) "" else "s"})"
+                            )
+                        }
+                    }
+                }
+            }
+
+            item(key = "ptt_targets_card") {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("Quick Presets", style = MaterialTheme.typography.labelLarge)
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            FilterChip(
+                                selected = pttTargets == null,
+                                enabled = !isPttActive,
+                                onClick = cast::selectAllPttTargets,
+                                label = { Text("All (${managedSpeakers.size})") }
+                            )
+                            FilterChip(
+                                selected = selectedCount == 0,
+                                enabled = !isPttActive,
+                                onClick = cast::clearPttTargets,
+                                label = { Text("None") }
+                            )
+                            speakerGroups.forEach { group ->
+                                val memberManagedIds = group.speakerIds.filter { it in managedIds }.toSet()
+                                if (memberManagedIds.isNotEmpty()) {
+                                    val matchesGroup = if (pttTargets == null) {
+                                        memberManagedIds.containsAll(managedIds)
+                                    } else {
+                                        pttTargets == memberManagedIds
+                                    }
+                                    FilterChip(
+                                        selected = matchesGroup,
+                                        enabled = !isPttActive,
+                                        onClick = { cast.setPttTargets(memberManagedIds, managedIds) },
+                                        label = { Text(group.name) }
+                                    )
+                                }
+                            }
+                        }
+
+                        HorizontalDivider()
+                        Text("Rooms ($selectedCount selected)", style = MaterialTheme.typography.labelLarge)
+
+                        val roomRows = remember(managedSpeakers) { managedSpeakers.chunked(2) }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            roomRows.forEach { pair ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    pair.forEach { sp ->
+                                        val selected = pttTargets == null || sp.id in pttTargets
+                                        FilterChip(
+                                            selected = selected,
+                                            enabled = !isPttActive,
+                                            onClick = { cast.togglePttTarget(sp.id, managedIds) },
+                                            label = {
+                                                Text(
+                                                    sp.name,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    if (pair.size == 1) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (isPttActive && connectedPttSpeakers.isNotEmpty()) {
+                val masterPairedPtt = pttSpeakerStates.mapNotNull { (sp, hw) ->
+                    if (hw != null && (hw.outputMode !in listOf(null, 1, 4) || hw.channelsLinked)) {
+                        sp to hw
+                    } else {
+                        null
+                    }
+                }
+                if (masterPairedPtt.size >= 2) {
+                    item(key = "ptt_group_vol") {
+                        Card(
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+                        ) {
+                            Column(Modifier.padding(14.dp)) {
+                                GroupVolumeControl(
+                                    title = "Group PTT volume",
+                                    speakerVolumes = masterPairedPtt.map { (sp, hw) -> sp.id to hw.volume },
+                                    enabled = true,
+                                    onApplyTargets = { targets ->
+                                        masterPairedPtt.forEach { (sp, _) ->
+                                            targets[sp.id]?.let { management.setHardwareVolume(sp, it) }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                items(pttSpeakerStates, key = { "ptt_vol_${it.first.id}" }) { (sp, hwAudio) ->
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (hwAudio != null) {
+                                val masterEnabled = hwAudio.outputMode !in listOf(null, 1, 4) ||
+                                    hwAudio.channelsLinked
+                                var level by remember(sp.id) { mutableFloatStateOf(hwAudio.volume.toFloat()) }
+                                var dragging by remember(sp.id) { mutableStateOf(false) }
+                                LaunchedEffect(hwAudio.volume) {
+                                    if (!dragging) level = hwAudio.volume.toFloat()
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        sp.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OutlinedButton(
+                                        onClick = { management.stepHardwareVolume(sp, -5) },
+                                        enabled = masterEnabled,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                                    ) { Text("-") }
+                                    Text("${level.roundToInt()}%", style = MaterialTheme.typography.bodyMedium)
+                                    OutlinedButton(
+                                        onClick = { management.stepHardwareVolume(sp, 5) },
+                                        enabled = masterEnabled,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                                    ) { Text("+") }
+                                }
+                                Slider(
+                                    value = level,
+                                    onValueChange = {
+                                        dragging = true
+                                        level = it
+                                    },
+                                    onValueChangeFinished = {
+                                        dragging = false
+                                        management.setHardwareVolume(sp, level.roundToInt())
+                                    },
+                                    valueRange = 0f..100f,
+                                    enabled = masterEnabled
+                                )
+                            } else {
+                                Text(
+                                    "${sp.name}: Pair management to adjust volume",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppSettingsDialog(
+    versionName: String,
+    quickNotifEnabled: Boolean,
+    unpairedCount: Int,
+    updateBusy: Boolean,
+    updateMessage: String?,
+    hasPendingUpdate: Boolean,
+    onToggleQuickNotif: (Boolean) -> Unit,
+    onOpenBatchPair: () -> Unit,
+    onOpenHomeAssistant: () -> Unit,
+    onCheckUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Lithe Open Settings") },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Quick-access notification", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Keep a silent shortcut in the notification shade to pick speakers without keeping the app running.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = quickNotifEnabled,
+                        onCheckedChange = onToggleQuickNotif
+                    )
+                }
+
+                HorizontalDivider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Management Pairing", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            if (unpairedCount > 0) "$unpairedCount speaker(s) need pairing"
+                            else "All discovered speakers paired",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedButton(onClick = onOpenBatchPair) {
+                        Text("Pair")
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Home Assistant", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Manage speaker webhook & entity IDs",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedButton(onClick = onOpenHomeAssistant) {
+                        Text("Open")
+                    }
+                }
+
+                HorizontalDivider()
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Lithe Open v$versionName", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        updateMessage ?: "GitHub Releases (anonyplus/lithe-v2-android-app)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = onCheckUpdate,
+                            enabled = !updateBusy
+                        ) {
+                            Text(if (updateBusy) "Checking..." else "Check Updates")
+                        }
+                        if (hasPendingUpdate) {
+                            Button(onClick = onInstallUpdate, enabled = !updateBusy) {
+                                Text("Install")
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
 }
 
 @Composable
@@ -812,9 +1221,10 @@ private fun BatchPairDialog(
     onPairSelected: (List<SpeakerDevice>, String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var selectedIds by remember(managedSpeakers) {
+    val stableIds = managedSpeakers.map { it.id }
+    var selectedIds by remember(stableIds) {
         mutableStateOf(
-            if (unpairedIds.isNotEmpty()) unpairedIds else managedSpeakers.map { it.id }.toSet()
+            if (unpairedIds.isNotEmpty()) unpairedIds else stableIds.toSet()
         )
     }
     var pin by rememberSaveable { mutableStateOf("") }
@@ -900,11 +1310,17 @@ private fun SpeakerGroupDialog(
     var selectedIds by remember(initialGroup?.id) {
         mutableStateOf(initialGroup?.speakerIds?.toSet() ?: emptySet())
     }
+    val onlineIds = remember(speakers) { speakers.map { it.id }.toSet() }
+    val offlineSelected = selectedIds.filter { it !in onlineIds }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initialGroup == null) "New Speaker Group" else "Edit Speaker Group") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -926,6 +1342,13 @@ private fun SpeakerGroupDialog(
                                 selectedIds = if (selected) selectedIds - sp.id else selectedIds + sp.id
                             },
                             label = { Text(sp.name) }
+                        )
+                    }
+                    offlineSelected.forEach { offlineId ->
+                        FilterChip(
+                            selected = true,
+                            onClick = { selectedIds = selectedIds - offlineId },
+                            label = { Text("Offline ($offlineId)") }
                         )
                     }
                 }
@@ -953,10 +1376,13 @@ internal fun ObserveManagedRooms(speakers: List<SpeakerDevice>, management: Mana
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     speakers.forEach { speaker ->
         if (speaker.speakerdPort != null && speaker.speakerdDeviceId != null &&
-            speaker.speakerdFingerprint != null) {
+            speaker.speakerdFingerprint != null
+        ) {
             key(speaker.id) {
-                LaunchedEffect(speaker.host, speaker.speakerdPort, speaker.speakerdDeviceId,
-                    speaker.speakerdFingerprint, lifecycle) {
+                LaunchedEffect(
+                    speaker.host, speaker.speakerdPort, speaker.speakerdDeviceId,
+                    speaker.speakerdFingerprint, lifecycle
+                ) {
                     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                         management.observeEvents(speaker)
                     }
@@ -1083,8 +1509,278 @@ private fun StatusBadge(
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SpeakerGridCard(
+    device: SpeakerDevice,
+    onToggle: () -> Unit,
+    onVolume: (Float) -> Unit,
+    onTrim: (Int) -> Unit,
+    onManage: (() -> Unit)? = null,
+    roomOverview: HomeRoomOverview? = null,
+    pttLive: Boolean = false,
+    hardwareAudio: HardwareAudioSnapshot? = null,
+    hardwareMasterEnabled: Boolean = true,
+    onHardwareVolume: ((Int) -> Unit)? = null
+) {
+    val canPlay = device.airplayPort != null || device.raopPort != null
+    val auxEnabled = hardwareAudio?.auxEnabled == true
+    val managed = device.speakerdPort != null || device.capabilities.isLitheSpeaker
+    val isHighPriority = hardwareAudio?.isHighPriority == true
+    val airplayActive = hardwareAudio?.airplayActive == true
+    val adminUnlocked = roomOverview?.adminUnlocked == true
+    val priorityLockedForUser = isHighPriority && !adminUnlocked
+    val airplayLockedForTakeover = airplayActive && !isHighPriority && !adminUnlocked && !device.state.isSending()
+    val useHardwareMaster = hardwareAudio != null && onHardwareVolume != null
+    var showTiming by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(device.id, device.state, useHardwareMaster) {
+        if (useHardwareMaster && device.state == ConnectionState.PLAYING && device.volume < 0.99f) {
+            onVolume(1.0f)
+        }
+    }
+
+    val containerColor = if (device.state == ConnectionState.PLAYING) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainer
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = containerColor)
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    Icons.Default.Speaker,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = device.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (managed && onManage != null) {
+                    IconButton(
+                        onClick = onManage,
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Tune,
+                            contentDescription = "Controls for ${device.name}",
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                }
+            }
+
+            val detail = when (device.state) {
+                ConnectionState.DISCONNECTED -> when {
+                    isHighPriority -> hardwareAudio?.priorityOwner?.ifBlank { "Home Assistant" } ?: "High Priority"
+                    airplayActive -> hardwareAudio?.airplayClientName?.ifBlank { "AirPlay active" } ?: "AirPlay active"
+                    hardwareAudio?.bluetoothConnected == true ->
+                        hardwareAudio.bluetoothPeerName.ifBlank { "Bluetooth connected" }
+                    !canPlay -> "Management only"
+                    managed -> "Lithe • Ready"
+                    else -> "AirPlay"
+                }
+                ConnectionState.CONNECTING -> "Connecting..."
+                ConnectionState.PLAYING -> "Casting live"
+                ConnectionState.RECONNECTING -> "Reconnecting..."
+                ConnectionState.ERROR -> device.statusDetail.ifBlank { "Connect error" }
+            }
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = if (device.state == ConnectionState.ERROR) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (managed && roomOverview != null) {
+                    when {
+                        !roomOverview.online -> StatusBadge(
+                            "Offline",
+                            MaterialTheme.colorScheme.surfaceVariant,
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        !roomOverview.paired -> StatusBadge(
+                            "Pair",
+                            MaterialTheme.colorScheme.secondaryContainer,
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        device.state == ConnectionState.PLAYING -> StatusBadge(
+                            "Casting",
+                            MaterialTheme.colorScheme.primaryContainer,
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        pttLive -> StatusBadge(
+                            "PTT",
+                            MaterialTheme.colorScheme.tertiaryContainer,
+                            MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                        isHighPriority -> StatusBadge(
+                            "Locked",
+                            MaterialTheme.colorScheme.errorContainer,
+                            MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        auxEnabled -> StatusBadge(
+                            "AUX",
+                            MaterialTheme.colorScheme.errorContainer,
+                            MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        hardwareAudio?.bluetoothConnected == true -> StatusBadge(
+                            "BT",
+                            MaterialTheme.colorScheme.primaryContainer,
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        airplayActive -> StatusBadge(
+                            "AirPlay",
+                            MaterialTheme.colorScheme.primaryContainer,
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        else -> StatusBadge(
+                            "Online",
+                            MaterialTheme.colorScheme.secondaryContainer,
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                } else if (!managed) {
+                    StatusBadge(
+                        if (device.state == ConnectionState.PLAYING) "Casting" else "Stock",
+                        if (device.state == ConnectionState.PLAYING) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surfaceVariant,
+                        if (device.state == ConnectionState.PLAYING) MaterialTheme.colorScheme.onPrimaryContainer
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                hardwareAudio?.wifiRssiDbm?.let { rssi ->
+                    val (bg, fg) = when {
+                        rssi >= -67 -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+                        rssi >= -75 -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
+                        else -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+                    }
+                    StatusBadge("${rssi}dBm", bg, fg)
+                }
+            }
+
+            if (canPlay || device.state.isSending()) {
+                val buttonEnabled = if (device.state.isSending()) {
+                    !priorityLockedForUser
+                } else {
+                    !auxEnabled && !priorityLockedForUser && !airplayLockedForTakeover
+                }
+                FilledTonalButton(
+                    onClick = onToggle,
+                    enabled = buttonEnabled,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        when {
+                            device.state == ConnectionState.ERROR -> "Retry"
+                            device.state.isSending() -> "Disconnect"
+                            else -> "Cast"
+                        },
+                        maxLines = 1
+                    )
+                }
+            } else if (managed && onManage != null) {
+                OutlinedButton(
+                    onClick = onManage,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Controls", maxLines = 1)
+                }
+            }
+
+            if (useHardwareMaster) {
+                val hwVol = hardwareAudio!!.volume
+                var level by remember(device.id) { mutableFloatStateOf(hwVol.toFloat()) }
+                var dragging by remember(device.id) { mutableStateOf(false) }
+                LaunchedEffect(hwVol) {
+                    if (!dragging) level = hwVol.toFloat()
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Vol", style = MaterialTheme.typography.labelSmall)
+                        Text("${level.roundToInt()}%", style = MaterialTheme.typography.labelSmall)
+                    }
+                    Slider(
+                        value = level,
+                        onValueChange = {
+                            dragging = true
+                            level = it
+                        },
+                        onValueChangeFinished = {
+                            dragging = false
+                            onHardwareVolume!!(level.roundToInt())
+                        },
+                        valueRange = 0f..100f,
+                        enabled = hardwareMasterEnabled
+                    )
+                }
+            } else if (device.state == ConnectionState.PLAYING) {
+                Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Vol", style = MaterialTheme.typography.labelSmall)
+                        Text("${(device.volume * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall)
+                    }
+                    Slider(value = device.volume, onValueChange = onVolume)
+                }
+            }
+
+            if (device.state == ConnectionState.PLAYING) {
+                TextButton(
+                    onClick = { showTiming = !showTiming },
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                ) {
+                    Text(if (showTiming) "Hide sync (${device.syncTrimMs}ms)" else "Sync ${device.syncTrimMs}ms",
+                        style = MaterialTheme.typography.labelSmall)
+                }
+                if (showTiming) {
+                    Slider(
+                        value = device.syncTrimMs.toFloat(),
+                        onValueChange = { onTrim(it.roundToInt()) },
+                        valueRange = -100f..200f
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1144,9 +1840,11 @@ internal fun SpeakerCard(
                         ConnectionState.RECONNECTING -> "Reconnecting..."
                         ConnectionState.ERROR -> device.statusDetail.ifBlank { "Couldn't connect" }
                     }
-                    Text(detail, style = MaterialTheme.typography.bodySmall,
+                    Text(
+                        detail, style = MaterialTheme.typography.bodySmall,
                         color = if (device.state == ConnectionState.ERROR) MaterialTheme.colorScheme.error
-                        else MaterialTheme.colorScheme.onSurfaceVariant)
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     if (priorityLabel != null) {
                         Text(
                             priorityLabel,
@@ -1271,8 +1969,10 @@ internal fun SpeakerCard(
                 }
             }
             if (auxEnabled) {
-                Text("AUX is enabled. Turn it off to use AirPlay or Bluetooth.",
-                    style = MaterialTheme.typography.bodySmall)
+                Text(
+                    "AUX is enabled. Turn it off to use AirPlay or Bluetooth.",
+                    style = MaterialTheme.typography.bodySmall
+                )
             } else if (priorityLockedForUser) {
                 Text(
                     "High-priority playback active — locked for everyone (unlock Admin Mode in Controls to override).",
@@ -1347,8 +2047,11 @@ internal fun SpeakerCard(
                 TextButton(onClick = { showTiming = !showTiming }) { Text("Speaker timing") }
                 if (showTiming) {
                     Text("Offset  ${device.syncTrimMs} ms", style = MaterialTheme.typography.bodySmall)
-                    Slider(value = device.syncTrimMs.toFloat(), onValueChange = { onTrim(it.roundToInt()) },
-                        valueRange = -100f..200f)
+                    Slider(
+                        value = device.syncTrimMs.toFloat(),
+                        onValueChange = { onTrim(it.roundToInt()) },
+                        valueRange = -100f..200f
+                    )
                 }
             }
         }
