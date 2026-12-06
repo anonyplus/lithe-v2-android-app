@@ -153,6 +153,14 @@ class PreferencesStore(private val context: Context) {
         context.dataStore.edit { it[booleanPreferencesKey("quick_notification_enabled")] = enabled }
     }
 
+    /** 0 = Auto (responsive by screen width), 1 = List, 2..5 = fixed grid columns. */
+    fun observeSpeakerLayoutColumns(): Flow<Int> =
+        context.dataStore.data.map { (it[intPreferencesKey("speaker_layout_columns")] ?: 0).coerceIn(0, 5) }
+
+    suspend fun saveSpeakerLayoutColumns(columns: Int) {
+        context.dataStore.edit { it[intPreferencesKey("speaker_layout_columns")] = columns.coerceIn(0, 5) }
+    }
+
     fun observeSpeakerGroups(): Flow<List<SpeakerGroup>> =
         context.dataStore.data.map { decodeSpeakerGroups(it[stringPreferencesKey("speaker_groups_json")]) }
 

@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Refresh
@@ -63,6 +64,7 @@ import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.SpeakerGroup
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -73,6 +75,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
@@ -101,6 +104,16 @@ private enum class HomeTab(val label: String) {
     SPEAKERS("Speakers"),
     GROUPS("Groups"),
     INTERCOM("Intercom")
+}
+
+internal fun resolveSpeakerColumns(preferred: Int, screenWidthDp: Int): Int {
+    if (preferred in 1..5) return preferred
+    return when {
+        screenWidthDp >= 1100 -> 5
+        screenWidthDp >= 840 -> 4
+        screenWidthDp >= 600 -> 3
+        else -> 2
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -265,6 +278,9 @@ private fun SpeakerHome(
     val pttStatus by cast.pttStatus.collectAsStateWithLifecycle()
     val speakerGroups by cast.speakerGroups.collectAsStateWithLifecycle()
     val quickNotifEnabled by cast.quickNotificationEnabled.collectAsStateWithLifecycle()
+    val speakerLayoutColumns by cast.speakerLayoutColumns.collectAsStateWithLifecycle()
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val effectiveColumns = resolveSpeakerColumns(speakerLayoutColumns, screenWidthDp)
     val pairedRoomIds by management.pairedRoomIds.collectAsStateWithLifecycle()
     val batchPairingBusy by management.batchPairingBusy.collectAsStateWithLifecycle()
     val batchPairingStatus by management.batchPairingStatus.collectAsStateWithLifecycle()
@@ -348,6 +364,17 @@ private fun SpeakerHome(
                             }
                         }
                     } else if (!isSubScreen) {
+                        if (selectedTab == HomeTab.SPEAKERS) {
+                            IconButton(onClick = {
+                                val next = if (effectiveColumns == 1) 0 else 1
+                                cast.setSpeakerLayoutColumns(next)
+                            }) {
+                                Icon(
+                                    imageVector = if (effectiveColumns == 1) Icons.Default.GridView else Icons.Default.ViewAgenda,
+                                    contentDescription = if (effectiveColumns == 1) "Switch to grid view" else "Switch to list view"
+                                )
+                            }
+                        }
                         if (managedSpeakersList.isNotEmpty()) {
                             IconButton(onClick = {
                                 management.clearBatchPairingStatus()
@@ -421,6 +448,8 @@ private fun SpeakerHome(
                 cast = cast,
                 management = management,
                 sortedSpeakers = sortedSpeakers,
+                columns = effectiveColumns,
+                screenWidthDp = screenWidthDp,
                 unpairedCount = unpairedManagedList.size,
                 activeCount = activeCount,
                 isPttActive = isPttActive,
@@ -512,10 +541,13 @@ private fun SpeakerHome(
             versionName = cast.currentVersionName,
             quickNotifEnabled = quickNotifEnabled,
             hasNotifPermission = hasNotifPermission,
+            layoutColumns = speakerLayoutColumns,
+            screenWidthDp = screenWidthDp,
             unpairedCount = unpairedManagedList.size,
             updateBusy = updateBusy,
             updateMessage = updateMessage,
             hasPendingUpdate = updateInfo != null,
+            onSelectLayoutColumns = { cast.setSpeakerLayoutColumns(it) },
             onToggleQuickNotif = { enable ->
                 if (enable) {
                     hasNotifPermission = QuickNotificationHelper.canPostNotifications(context)
@@ -563,6 +595,8 @@ private fun SpeakersGridTab(
     cast: CastViewModel,
     management: ManagedSpeakerViewModel,
     sortedSpeakers: List<SpeakerDevice>,
+    columns: Int,
+    screenWidthDp: Int,
     unpairedCount: Int,
     activeCount: Int,
     isPttActive: Boolean,
@@ -578,12 +612,15 @@ private fun SpeakersGridTab(
     onOpenBatchPair: () -> Unit
 ) {
     val context = LocalContext.current
+    val horizontalPad = if (columns >= 2) 10.dp else 14.dp
+    val gridGap = if (columns >= 3 && screenWidthDp < 600) 6.dp else if (columns >= 2) 8.dp else 10.dp
+    val compactGrid = columns >= 3 && screenWidthDp < 600
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 164.dp),
+        columns = GridCells.Fixed(columns.coerceIn(1, 5)),
         modifier = Modifier.padding(insets),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 20.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        contentPadding = PaddingValues(start = horizontalPad, end = horizontalPad, top = 8.dp, bottom = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(gridGap),
+        verticalArrangement = Arrangement.spacedBy(gridGap)
     ) {
         updateInfo?.let { info ->
             item(key = "app_update_banner", span = { GridItemSpan(maxLineSpan) }) {
@@ -750,7 +787,7 @@ private fun SpeakersGridTab(
         gridItems(
             sortedSpeakers,
             key = { it.id },
-            contentType = { "speaker_grid" }
+            contentType = { if (columns == 1) "speaker_list" else "speaker_grid" }
         ) { speaker ->
             val latestSpeaker by rememberUpdatedState(speaker)
             val roomOverview = managedRoomOverview(speaker.id, management)
@@ -766,19 +803,46 @@ private fun SpeakersGridTab(
             val onHardwareVolume = remember(speaker.id) {
                 { level: Int -> management.setHardwareVolume(latestSpeaker, level) }
             }
-            SpeakerGridCard(
-                device = speaker,
-                onToggle = onToggle,
-                onVolume = onVolume,
-                onTrim = onTrim,
-                onManage = onManage,
-                roomOverview = roomOverview,
-                pttLive = pttLive,
-                hardwareAudio = hardwareAudio,
-                hardwareMasterEnabled = hardwareAudio?.outputMode !in listOf(null, 1, 4) ||
-                    hardwareAudio?.channelsLinked != false,
-                onHardwareVolume = onHardwareVolume
-            )
+            val hwMasterEnabled = hardwareAudio?.outputMode !in listOf(null, 1, 4) ||
+                hardwareAudio?.channelsLinked != false
+            if (columns == 1) {
+                val btStatusLabel = remember(
+                    speaker.name,
+                    hardwareAudio?.bluetoothConnected,
+                    hardwareAudio?.bluetoothPeerName,
+                    hardwareAudio?.bluetoothPeerAddr,
+                    hardwareAudio?.bluetoothLocalAddr
+                ) {
+                    formatBluetoothConnectionStatus(context, speaker.name, hardwareAudio)
+                }
+                SpeakerCard(
+                    device = speaker,
+                    btStatusLabel = btStatusLabel,
+                    onToggle = onToggle,
+                    onVolume = onVolume,
+                    onTrim = onTrim,
+                    onManage = onManage,
+                    roomOverview = roomOverview,
+                    pttLive = pttLive,
+                    hardwareAudio = hardwareAudio,
+                    hardwareMasterEnabled = hwMasterEnabled,
+                    onHardwareVolume = onHardwareVolume
+                )
+            } else {
+                SpeakerGridCard(
+                    device = speaker,
+                    compact = compactGrid,
+                    onToggle = onToggle,
+                    onVolume = onVolume,
+                    onTrim = onTrim,
+                    onManage = onManage,
+                    roomOverview = roomOverview,
+                    pttLive = pttLive,
+                    hardwareAudio = hardwareAudio,
+                    hardwareMasterEnabled = hwMasterEnabled,
+                    onHardwareVolume = onHardwareVolume
+                )
+            }
         }
     }
 }
@@ -1188,15 +1252,19 @@ private fun IntercomTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AppSettingsDialog(
     versionName: String,
     quickNotifEnabled: Boolean,
     hasNotifPermission: Boolean,
+    layoutColumns: Int,
+    screenWidthDp: Int,
     unpairedCount: Int,
     updateBusy: Boolean,
     updateMessage: String?,
     hasPendingUpdate: Boolean,
+    onSelectLayoutColumns: (Int) -> Unit,
     onToggleQuickNotif: (Boolean) -> Unit,
     onOpenBatchPair: () -> Unit,
     onOpenHomeAssistant: () -> Unit,
@@ -1204,6 +1272,19 @@ private fun AppSettingsDialog(
     onInstallUpdate: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val autoCols = resolveSpeakerColumns(0, screenWidthDp)
+    val columnOptions = remember(screenWidthDp) {
+        buildList {
+            add(0 to "Auto ($autoCols)")
+            add(1 to "List")
+            add(2 to "2")
+            add(3 to "3")
+            if (screenWidthDp >= 600) {
+                add(4 to "4")
+                add(5 to "5")
+            }
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Lithe Open Settings") },
@@ -1212,6 +1293,30 @@ private fun AppSettingsDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.verticalScroll(rememberScrollState())
             ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Speakers layout", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Choose List or Grid columns (Auto scales from 2 on phones up to 5 on wide tablets).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        columnOptions.forEach { (cols, label) ->
+                            FilterChip(
+                                selected = layoutColumns == cols,
+                                onClick = { onSelectLayoutColumns(cols) },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1734,6 +1839,7 @@ private fun StatusBadge(
 @Composable
 private fun SpeakerGridCard(
     device: SpeakerDevice,
+    compact: Boolean = false,
     onToggle: () -> Unit,
     onVolume: (Float) -> Unit,
     onTrim: (Int) -> Unit,
@@ -1806,15 +1912,18 @@ private fun SpeakerGridCard(
         }
     }
 
+    val cardPad = if (compact) 8.dp else 12.dp
+    val innerGap = if (compact) 6.dp else 8.dp
+    val pillHeight = if (compact) 32.dp else 36.dp
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(if (compact) 16.dp else 20.dp),
         border = BorderStroke(1.dp, borderColor),
         colors = CardDefaults.cardColors(containerColor = containerColor)
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.padding(cardPad),
+            verticalArrangement = Arrangement.spacedBy(innerGap)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1902,14 +2011,14 @@ private fun SpeakerGridCard(
                     valuePct = hardwareAudio!!.volume,
                     muted = hardwareAudio.muted,
                     enabled = hardwareMasterEnabled,
-                    height = 36.dp,
+                    height = pillHeight,
                     onCommit = { onHardwareVolume!!(it) }
                 )
             } else if (isPlaying) {
                 PillVolumeBar(
                     valuePct = (device.volume * 100f).roundToInt(),
                     enabled = true,
-                    height = 36.dp,
+                    height = pillHeight,
                     onLiveChange = { onVolume(it / 100f) },
                     onCommit = { onVolume(it / 100f) }
                 )

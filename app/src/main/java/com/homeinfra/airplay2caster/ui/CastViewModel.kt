@@ -68,6 +68,9 @@ class CastViewModel(application: Application) : AndroidViewModel(application) {
     val quickNotificationEnabled: StateFlow<Boolean> = prefs.observeQuickNotificationEnabled()
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
+    val speakerLayoutColumns: StateFlow<Int> = prefs.observeSpeakerLayoutColumns()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
     val currentVersionName: String = AppUpdater.currentVersionName(application)
 
     private val _updateInfo = MutableStateFlow<AppUpdateInfo?>(null)
@@ -167,6 +170,12 @@ class CastViewModel(application: Application) : AndroidViewModel(application) {
             prefs.saveQuickNotificationEnabled(enabled)
         }
         return QuickNotificationHelper.sync(getApplication(), enabled)
+    }
+
+    fun setSpeakerLayoutColumns(columns: Int) {
+        viewModelScope.launch {
+            prefs.saveSpeakerLayoutColumns(columns)
+        }
     }
 
     fun startScanning() = discoveryManager.startScanning()
