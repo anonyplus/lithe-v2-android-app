@@ -521,11 +521,6 @@ private fun SpeakerVolumeSection(
     val stereoTrimsEnabled = stereo && !current.bluetoothConnected
     val masterEnabled = enabled && hw != null && (!stereo || current.channelsLinked)
     val outputName = SpeakerControlConstants.OUTPUT_OPTIONS[mode] ?: "Stereo"
-    var sliderVal by remember(device.id) { mutableStateOf(current.volume.toFloat()) }
-    var dragging by remember(device.id) { mutableStateOf(false) }
-    LaunchedEffect(current.volume) {
-        if (!dragging) sliderVal = current.volume.toFloat()
-    }
     SettingSection("Speaker Volume") {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -553,7 +548,7 @@ private fun SpeakerVolumeSection(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             FilledTonalIconToggleButton(
                 checked = current.muted,
@@ -565,26 +560,14 @@ private fun SpeakerVolumeSection(
                     contentDescription = if (current.muted) "Unmute speaker" else "Mute speaker"
                 )
             }
-            Column(Modifier.weight(1f)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Master", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        if (current.muted) "Muted" else "${sliderVal.roundToInt()}%",
-                        style = MaterialTheme.typography.titleSmall
-                    )
-                }
-                Slider(
-                    value = sliderVal,
-                    onValueChange = {
-                        dragging = true
-                        sliderVal = it
-                    },
-                    onValueChangeFinished = {
-                        dragging = false
-                        if (masterEnabled) onVolume(sliderVal.roundToInt())
-                    },
-                    valueRange = 0f..100f,
-                    enabled = masterEnabled
+            Box(Modifier.weight(1f)) {
+                PillVolumeBar(
+                    valuePct = current.volume,
+                    muted = current.muted,
+                    enabled = masterEnabled,
+                    label = "Master",
+                    height = 42.dp,
+                    onCommit = onVolume
                 )
             }
         }
@@ -613,35 +596,13 @@ private fun ChannelVolumeSlider(
     enabled: Boolean,
     onCommit: (Int) -> Unit
 ) {
-    val clamped = currentPct.coerceIn(0, 100)
-    var pos by remember(deviceId, label) { mutableStateOf(clamped.toFloat()) }
-    var dragging by remember(deviceId, label) { mutableStateOf(false) }
-    LaunchedEffect(clamped) {
-        if (!dragging) pos = clamped.toFloat()
-    }
-    Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(label, style = MaterialTheme.typography.bodyMedium)
-            Text(
-                "${pos.roundToInt()}%",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        Slider(
-            value = pos,
-            onValueChange = {
-                dragging = true
-                pos = it
-            },
-            onValueChangeFinished = {
-                dragging = false
-                if (enabled) onCommit(pos.roundToInt())
-            },
-            valueRange = 0f..100f,
-            enabled = enabled
-        )
-    }
+    PillVolumeBar(
+        valuePct = currentPct.coerceIn(0, 100),
+        enabled = enabled,
+        label = label,
+        height = 36.dp,
+        onCommit = onCommit
+    )
 }
 
 @Composable

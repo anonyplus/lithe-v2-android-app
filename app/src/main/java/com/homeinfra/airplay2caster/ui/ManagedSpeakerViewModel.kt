@@ -22,8 +22,13 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -51,6 +56,10 @@ class ManagedSpeakerViewModel(app: Application) : AndroidViewModel(app) {
     private val locks = ConcurrentHashMap<String, Mutex>()
     private val _rooms = MutableStateFlow<Map<String, ManagementState>>(emptyMap())
     val rooms = _rooms.asStateFlow()
+    val pairedRoomIds: StateFlow<Set<String>> = _rooms
+        .map { map -> map.filterValues { it.paired }.keys }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
     private val _batchPairingBusy = MutableStateFlow(false)
     val batchPairingBusy = _batchPairingBusy.asStateFlow()
     private val _batchPairingStatus = MutableStateFlow<String?>(null)
@@ -101,7 +110,9 @@ class ManagedSpeakerViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun update(id: String, transform: (ManagementState) -> ManagementState) {
         _rooms.update { current ->
-            current + (id to transform(current[id] ?: ManagementState()))
+            val prev = current[id] ?: ManagementState()
+            val next = transform(prev)
+            if (next == prev) current else current + (id to next)
         }
     }
 
@@ -122,21 +133,34 @@ class ManagedSpeakerViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         val adminTok = adminToken(ep)
         val bundle = withContext(Dispatchers.IO) {
-            val snap = SpeakerControlClient.fetchManagedState(ep.url, token, ep.fingerprint)
-            val net = if (includeNetwork) {
-                runCatching {
-                    SpeakerControlClient.fetchNetworkStatus(ep.url, token, ep.fingerprint)
-                }.getOrNull()
-            } else {
-                null
+            coroutineScope {
+                val snapDef = async { SpeakerControlClient.fetchManagedState(ep.url, token, ep.fingerprint) }
+                val netDef = if (includeNetwork) {
+                    async {
+                        runCatching {
+                            SpeakerControlClient.fetchNetworkStatus(ep.url, token, ep.fingerprint)
+                        }.getOrNull()
+                    }
+                } else {
+                    null
+                }
+                val hwDef = async {
+                    runCatching {
+                        SpeakerControlClient.fetchHardwareAudio(ep.url, token, ep.fingerprint)
+                    }.getOrNull()
+                }
+                val admDef = async {
+                    runCatching {
+                        SpeakerControlClient.fetchAdminStatus(ep.url, token, ep.fingerprint, adminTok)
+                    }.getOrNull()
+                }
+                ReadBundle(
+                    snapshot = snapDef.await(),
+                    netStatus = netDef?.await(),
+                    hwAudio = hwDef.await(),
+                    adminStatus = admDef.await()
+                )
             }
-            val hw = runCatching {
-                SpeakerControlClient.fetchHardwareAudio(ep.url, token, ep.fingerprint)
-            }.getOrNull()
-            val adm = runCatching {
-                SpeakerControlClient.fetchAdminStatus(ep.url, token, ep.fingerprint, adminTok)
-            }.getOrNull()
-            ReadBundle(snap, net, hw, adm)
         }
         update(device.id) { previous ->
             val last = previous.snapshot

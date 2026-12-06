@@ -14,15 +14,25 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -32,11 +42,14 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Delete
@@ -47,18 +60,26 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.SpeakerGroup
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -153,17 +174,19 @@ class MainActivity : ComponentActivity() {
 fun CasterTheme(content: @Composable () -> Unit) {
     val colors = if (isSystemInDarkTheme()) {
         darkColorScheme(
-            primary = Color(0xff99e4cc), onPrimary = Color(0xff00382d),
-            background = Color(0xff101917), surface = Color(0xff101917),
-            surfaceContainer = Color(0xff1b2824), primaryContainer = Color(0xff213e35),
-            onPrimaryContainer = Color(0xffb9f0de)
+            primary = Color(0xff8be6c8), onPrimary = Color(0xff00382c),
+            background = Color(0xff0b1110), surface = Color(0xff0b1110),
+            surfaceContainer = Color(0xff141f1d), surfaceContainerHigh = Color(0xff1b2a27),
+            primaryContainer = Color(0xff173b32), onPrimaryContainer = Color(0xffb9f0de),
+            outlineVariant = Color(0xff233632)
         )
     } else {
         lightColorScheme(
             primary = Color(0xff086250), onPrimary = Color.White,
-            background = Color(0xfff5f9f6), surface = Color(0xfff5f9f6),
-            surfaceContainer = Color(0xffe9f1ed), primaryContainer = Color(0xffd0efe2),
-            onPrimaryContainer = Color(0xff0a362b)
+            background = Color(0xfff4f8f6), surface = Color(0xfff4f8f6),
+            surfaceContainer = Color(0xffffffff), surfaceContainerHigh = Color(0xffe9f1ed),
+            primaryContainer = Color(0xffd0efe2), onPrimaryContainer = Color(0xff0a362b),
+            outlineVariant = Color(0xffd7e3de)
         )
     }
     MaterialTheme(colorScheme = colors, content = content)
@@ -218,7 +241,7 @@ private fun SpeakerHome(
     val pttStatus by cast.pttStatus.collectAsStateWithLifecycle()
     val speakerGroups by cast.speakerGroups.collectAsStateWithLifecycle()
     val quickNotifEnabled by cast.quickNotificationEnabled.collectAsStateWithLifecycle()
-    val allRooms by management.rooms.collectAsStateWithLifecycle()
+    val pairedRoomIds by management.pairedRoomIds.collectAsStateWithLifecycle()
     val batchPairingBusy by management.batchPairingBusy.collectAsStateWithLifecycle()
     val batchPairingStatus by management.batchPairingStatus.collectAsStateWithLifecycle()
     val updateInfo by cast.updateInfo.collectAsStateWithLifecycle()
@@ -253,8 +276,8 @@ private fun SpeakerHome(
             it.speakerdPort != null && it.speakerdDeviceId != null && it.speakerdFingerprint != null
         }
     }
-    val unpairedManagedList = remember(managedSpeakersList, allRooms) {
-        managedSpeakersList.filter { allRooms[it.id]?.paired != true }
+    val unpairedManagedList = remember(managedSpeakersList, pairedRoomIds) {
+        managedSpeakersList.filter { it.id !in pairedRoomIds }
     }
 
     val isSubScreen = roomId != null || showHomeAssistant
@@ -887,36 +910,77 @@ private fun IntercomTab(
             }
         } else {
             item(key = "ptt_control_card") {
+                val haptics = LocalHapticFeedback.current
+                val haloSize by animateDpAsState(if (isPttActive) 98.dp else 84.dp, label = "pttHalo")
+                val micBg by animateColorAsState(
+                    if (isPttActive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    label = "pttMicBg"
+                )
                 Card(
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                    shape = RoundedCornerShape(22.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
                 ) {
                     Column(
-                        Modifier.fillMaxWidth().padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        Modifier.fillMaxWidth().padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text("Multi-Room Push-to-Talk", style = MaterialTheme.typography.titleMedium)
-                        Text(pttStatus, style = MaterialTheme.typography.bodySmall)
+                        Text("Multi-Room Intercom", style = MaterialTheme.typography.titleMedium)
+                        val talkEnabled = isPttActive || (selectedCount > 0 && lockedPttTargets.isEmpty())
+                        Box(
+                            modifier = Modifier.size(100.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isPttActive) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(haloSize)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.error.copy(alpha = 0.18f))
+                                )
+                            }
+                            Surface(
+                                onClick = {
+                                    if (talkEnabled) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onRequestMicAndToggle()
+                                    }
+                                },
+                                enabled = talkEnabled,
+                                shape = CircleShape,
+                                color = if (talkEnabled) micBg else MaterialTheme.colorScheme.surfaceVariant,
+                                contentColor = if (talkEnabled) {
+                                    if (isPttActive) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(84.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isPttActive) Icons.Default.Stop else Icons.Default.Mic,
+                                        contentDescription = if (isPttActive) "Stop Push-to-Talk" else "Start Push-to-Talk",
+                                        modifier = Modifier.size(34.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            if (isPttActive) "Live to $selectedCount room${if (selectedCount == 1) "" else "s"} — tap to stop"
+                            else "Tap mic to speak to $selectedCount room${if (selectedCount == 1) "" else "s"}",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Text(
+                            pttStatus,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         if (lockedPttTargets.isNotEmpty() && !isPttActive) {
                             Text(
                                 "Locked on ${lockedPttTargets.joinToString { it.name }} (High-Priority playback active)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error
-                            )
-                        }
-                        Button(
-                            onClick = onRequestMicAndToggle,
-                            enabled = isPttActive || (selectedCount > 0 && lockedPttTargets.isEmpty()),
-                            colors = if (isPttActive) {
-                                ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                            } else {
-                                ButtonDefaults.buttonColors()
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                if (isPttActive) "Stop Push-to-Talk ($selectedCount)"
-                                else "Push-to-Talk ($selectedCount speaker${if (selectedCount == 1) "" else "s"})"
                             )
                         }
                     }
@@ -1043,11 +1107,6 @@ private fun IntercomTab(
                             if (hwAudio != null) {
                                 val masterEnabled = hwAudio.outputMode !in listOf(null, 1, 4) ||
                                     hwAudio.channelsLinked
-                                var level by remember(sp.id) { mutableFloatStateOf(hwAudio.volume.toFloat()) }
-                                var dragging by remember(sp.id) { mutableStateOf(false) }
-                                LaunchedEffect(hwAudio.volume) {
-                                    if (!dragging) level = hwAudio.volume.toFloat()
-                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1065,25 +1124,18 @@ private fun IntercomTab(
                                         enabled = masterEnabled,
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
                                     ) { Text("-") }
-                                    Text("${level.roundToInt()}%", style = MaterialTheme.typography.bodyMedium)
                                     OutlinedButton(
                                         onClick = { management.stepHardwareVolume(sp, 5) },
                                         enabled = masterEnabled,
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
                                     ) { Text("+") }
                                 }
-                                Slider(
-                                    value = level,
-                                    onValueChange = {
-                                        dragging = true
-                                        level = it
-                                    },
-                                    onValueChangeFinished = {
-                                        dragging = false
-                                        management.setHardwareVolume(sp, level.roundToInt())
-                                    },
-                                    valueRange = 0f..100f,
-                                    enabled = masterEnabled
+                                PillVolumeBar(
+                                    valuePct = hwAudio.volume,
+                                    muted = hwAudio.muted,
+                                    enabled = masterEnabled,
+                                    onCommit = { target -> management.setHardwareVolume(sp, target) },
+                                    height = 36.dp
                                 )
                             } else {
                                 Text(
@@ -1437,6 +1489,135 @@ internal fun managedRoomAudio(id: String, management: ManagedSpeakerViewModel): 
     managedRoomOverview(id, management)?.hardwareAudio
 
 @Composable
+internal fun PillVolumeBar(
+    valuePct: Int,
+    enabled: Boolean = true,
+    muted: Boolean = false,
+    label: String? = null,
+    height: Dp = 38.dp,
+    onLiveChange: ((Int) -> Unit)? = null,
+    onCommit: (Int) -> Unit
+) {
+    val clamped = valuePct.coerceIn(0, 100)
+    var dragging by remember { mutableStateOf(false) }
+    var displayPct by remember { mutableIntStateOf(clamped) }
+    LaunchedEffect(clamped) {
+        if (!dragging) displayPct = clamped
+    }
+    var widthPx by remember { mutableFloatStateOf(1f) }
+    val haptics = LocalHapticFeedback.current
+    val fraction = (displayPct / 100f).coerceIn(0f, 1f)
+    val trackColor = if (enabled) {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+    }
+    val fillColor = when {
+        !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
+        muted -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f)
+        else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+    }
+    val contentColor = if (enabled) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(RoundedCornerShape(12.dp))
+            .background(trackColor)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+            .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                detectTapGestures { offset ->
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    val pct = ((offset.x / widthPx) * 100f).roundToInt().coerceIn(0, 100)
+                    displayPct = pct
+                    onLiveChange?.invoke(pct)
+                    onCommit(pct)
+                }
+            }
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                var currentPct = displayPct
+                detectHorizontalDragGestures(
+                    onDragStart = { start ->
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        dragging = true
+                        currentPct = ((start.x / widthPx) * 100f).roundToInt().coerceIn(0, 100)
+                        displayPct = currentPct
+                        onLiveChange?.invoke(currentPct)
+                    },
+                    onDragEnd = {
+                        dragging = false
+                        onCommit(currentPct)
+                    },
+                    onDragCancel = {
+                        dragging = false
+                        onCommit(currentPct)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        currentPct = ((change.position.x / widthPx) * 100f).roundToInt().coerceIn(0, 100)
+                        if (currentPct != displayPct) {
+                            displayPct = currentPct
+                            onLiveChange?.invoke(currentPct)
+                        }
+                    }
+                )
+            }
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .fillMaxWidth(fraction)
+                .background(fillColor)
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight()
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = if (muted || displayPct == 0) Icons.AutoMirrored.Filled.VolumeOff
+                else Icons.AutoMirrored.Filled.VolumeUp,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(16.dp)
+            )
+            if (label != null) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = contentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+            Text(
+                text = if (muted) "Muted" else "$displayPct%",
+                style = TextStyle(
+                    fontSize = MaterialTheme.typography.labelMedium.fontSize,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = contentColor
+            )
+        }
+    }
+}
+
+@Composable
 private fun GroupVolumeControl(
     title: String,
     speakerVolumes: List<Pair<String, Int>>,
@@ -1447,14 +1628,9 @@ private fun GroupVolumeControl(
         if (speakerVolumes.isEmpty()) 0 else speakerVolumes.sumOf { it.second }.toFloat()
             .div(speakerVolumes.size).roundToInt()
     }
-    var dragging by remember { mutableStateOf(false) }
-    var sliderValue by remember { mutableFloatStateOf(avg.toFloat()) }
-    var dragStartAvg by remember { mutableFloatStateOf(avg.toFloat()) }
+    var dragStartAvg by remember { mutableIntStateOf(avg) }
     var dragStartMap by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
-    LaunchedEffect(avg) {
-        if (!dragging) sliderValue = avg.toFloat()
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -1466,31 +1642,28 @@ private fun GroupVolumeControl(
                 enabled = enabled && speakerVolumes.isNotEmpty(),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
             ) { Text("-") }
-            Text("${sliderValue.roundToInt()}%", style = MaterialTheme.typography.bodyMedium)
             OutlinedButton(
                 onClick = { onApplyTargets(speakerVolumes.toMap().mapValues { (_, v) -> (v + 5).coerceIn(0, 100) }) },
                 enabled = enabled && speakerVolumes.isNotEmpty(),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
             ) { Text("+") }
         }
-        Slider(
-            value = sliderValue,
-            onValueChange = { next ->
-                if (!dragging) {
-                    dragging = true
-                    dragStartAvg = avg.toFloat()
+        PillVolumeBar(
+            valuePct = avg,
+            enabled = enabled && speakerVolumes.isNotEmpty(),
+            label = "Group",
+            onLiveChange = {
+                if (dragStartMap.isEmpty()) {
+                    dragStartAvg = avg
                     dragStartMap = speakerVolumes.toMap()
                 }
-                sliderValue = next
             },
-            onValueChangeFinished = {
-                dragging = false
-                val delta = (sliderValue - dragStartAvg).roundToInt()
+            onCommit = { target ->
                 val base = if (dragStartMap.isNotEmpty()) dragStartMap else speakerVolumes.toMap()
+                val delta = target - if (dragStartMap.isNotEmpty()) dragStartAvg else avg
+                dragStartMap = emptyMap()
                 onApplyTargets(base.mapValues { (_, v) -> (v + delta).coerceIn(0, 100) })
-            },
-            valueRange = 0f..100f,
-            enabled = enabled && speakerVolumes.isNotEmpty()
+            }
         )
     }
 }
@@ -1516,7 +1689,6 @@ private fun StatusBadge(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SpeakerGridCard(
     device: SpeakerDevice,
@@ -1539,6 +1711,7 @@ private fun SpeakerGridCard(
     val priorityLockedForUser = isHighPriority && !adminUnlocked
     val airplayLockedForTakeover = airplayActive && !isHighPriority && !adminUnlocked && !device.state.isSending()
     val useHardwareMaster = hardwareAudio != null && onHardwareVolume != null
+    val haptics = LocalHapticFeedback.current
     var showTiming by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(device.id, device.state, useHardwareMaster) {
@@ -1547,31 +1720,70 @@ private fun SpeakerGridCard(
         }
     }
 
-    val containerColor = if (device.state == ConnectionState.PLAYING) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+    val isPlaying = device.state == ConnectionState.PLAYING
+    val targetBg = if (isPlaying) {
+        MaterialTheme.colorScheme.primaryContainer
     } else {
         MaterialTheme.colorScheme.surfaceContainer
+    }
+    val containerColor by animateColorAsState(targetBg, label = "gridCardBg")
+    val borderColor by animateColorAsState(
+        if (isPlaying) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+        else MaterialTheme.colorScheme.outlineVariant,
+        label = "gridCardBorder"
+    )
+    val dotColor = when {
+        device.state == ConnectionState.ERROR || priorityLockedForUser -> MaterialTheme.colorScheme.error
+        isPlaying || pttLive -> MaterialTheme.colorScheme.primary
+        managed && roomOverview?.online == false -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+        airplayActive || hardwareAudio?.bluetoothConnected == true -> Color(0xff4fc3f7)
+        auxEnabled -> Color(0xffffb74d)
+        managed && roomOverview?.paired == false -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+    }
+
+    val subtitle = when (device.state) {
+        ConnectionState.CONNECTING -> "Connecting..."
+        ConnectionState.PLAYING -> "Casting live"
+        ConnectionState.RECONNECTING -> "Reconnecting..."
+        ConnectionState.ERROR -> device.statusDetail.ifBlank { "Connect error" }
+        ConnectionState.DISCONNECTED -> when {
+            pttLive -> "Intercom live"
+            isHighPriority -> hardwareAudio?.priorityOwner?.ifBlank { "Home Assistant" } ?: "High Priority"
+            auxEnabled -> "AUX input active"
+            airplayActive -> hardwareAudio?.airplayClientName?.takeIf { it.isNotBlank() }?.let { "AirPlay · $it" }
+                ?: "AirPlay active"
+            hardwareAudio?.bluetoothConnected == true ->
+                hardwareAudio.bluetoothPeerName.takeIf { it.isNotBlank() }?.let { "BT · $it" }
+                    ?: "Bluetooth"
+            managed && roomOverview != null && !roomOverview.online -> "Offline"
+            managed && roomOverview != null && !roomOverview.paired -> "Pair needed"
+            !canPlay -> "Controls only"
+            managed -> "Ready"
+            else -> "AirPlay"
+        }
     }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, borderColor),
         colors = CardDefaults.cardColors(containerColor = containerColor)
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                Icon(
-                    Icons.Default.Speaker,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp)
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(dotColor)
                 )
                 Text(
                     text = device.name,
@@ -1595,101 +1807,17 @@ private fun SpeakerGridCard(
                 }
             }
 
-            val detail = when (device.state) {
-                ConnectionState.DISCONNECTED -> when {
-                    isHighPriority -> hardwareAudio?.priorityOwner?.ifBlank { "Home Assistant" } ?: "High Priority"
-                    airplayActive -> hardwareAudio?.airplayClientName?.ifBlank { "AirPlay active" } ?: "AirPlay active"
-                    hardwareAudio?.bluetoothConnected == true ->
-                        hardwareAudio.bluetoothPeerName.ifBlank { "Bluetooth connected" }
-                    !canPlay -> "Management only"
-                    managed -> "Lithe • Ready"
-                    else -> "AirPlay"
-                }
-                ConnectionState.CONNECTING -> "Connecting..."
-                ConnectionState.PLAYING -> "Casting live"
-                ConnectionState.RECONNECTING -> "Reconnecting..."
-                ConnectionState.ERROR -> device.statusDetail.ifBlank { "Connect error" }
-            }
             Text(
-                text = detail,
+                text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                color = if (device.state == ConnectionState.ERROR) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (device.state == ConnectionState.ERROR || priorityLockedForUser) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
             )
-
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                if (managed && roomOverview != null) {
-                    when {
-                        !roomOverview.online -> StatusBadge(
-                            "Offline",
-                            MaterialTheme.colorScheme.surfaceVariant,
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        !roomOverview.paired -> StatusBadge(
-                            "Pair",
-                            MaterialTheme.colorScheme.secondaryContainer,
-                            MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                        device.state == ConnectionState.PLAYING -> StatusBadge(
-                            "Casting",
-                            MaterialTheme.colorScheme.primaryContainer,
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        pttLive -> StatusBadge(
-                            "PTT",
-                            MaterialTheme.colorScheme.tertiaryContainer,
-                            MaterialTheme.colorScheme.onTertiaryContainer
-                        )
-                        isHighPriority -> StatusBadge(
-                            "Locked",
-                            MaterialTheme.colorScheme.errorContainer,
-                            MaterialTheme.colorScheme.onErrorContainer
-                        )
-                        auxEnabled -> StatusBadge(
-                            "AUX",
-                            MaterialTheme.colorScheme.errorContainer,
-                            MaterialTheme.colorScheme.onErrorContainer
-                        )
-                        hardwareAudio?.bluetoothConnected == true -> StatusBadge(
-                            "BT",
-                            MaterialTheme.colorScheme.primaryContainer,
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        airplayActive -> StatusBadge(
-                            "AirPlay",
-                            MaterialTheme.colorScheme.primaryContainer,
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        else -> StatusBadge(
-                            "Online",
-                            MaterialTheme.colorScheme.secondaryContainer,
-                            MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                    }
-                } else if (!managed) {
-                    StatusBadge(
-                        if (device.state == ConnectionState.PLAYING) "Casting" else "Stock",
-                        if (device.state == ConnectionState.PLAYING) MaterialTheme.colorScheme.primaryContainer
-                        else MaterialTheme.colorScheme.surfaceVariant,
-                        if (device.state == ConnectionState.PLAYING) MaterialTheme.colorScheme.onPrimaryContainer
-                        else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                hardwareAudio?.wifiRssiDbm?.let { rssi ->
-                    val (bg, fg) = when {
-                        rssi >= -67 -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
-                        rssi >= -75 -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
-                        else -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
-                    }
-                    StatusBadge("${rssi}dBm", bg, fg)
-                }
-            }
 
             if (canPlay || device.state.isSending()) {
                 val buttonEnabled = if (device.state.isSending()) {
@@ -1698,9 +1826,13 @@ private fun SpeakerGridCard(
                     !auxEnabled && !priorityLockedForUser && !airplayLockedForTakeover
                 }
                 FilledTonalButton(
-                    onClick = onToggle,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onToggle()
+                    },
                     enabled = buttonEnabled,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
@@ -1715,7 +1847,8 @@ private fun SpeakerGridCard(
             } else if (managed && onManage != null) {
                 OutlinedButton(
                     onClick = onManage,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Controls", maxLines = 1)
@@ -1723,54 +1856,32 @@ private fun SpeakerGridCard(
             }
 
             if (useHardwareMaster) {
-                val hwVol = hardwareAudio!!.volume
-                var level by remember(device.id) { mutableFloatStateOf(hwVol.toFloat()) }
-                var dragging by remember(device.id) { mutableStateOf(false) }
-                LaunchedEffect(hwVol) {
-                    if (!dragging) level = hwVol.toFloat()
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Vol", style = MaterialTheme.typography.labelSmall)
-                        Text("${level.roundToInt()}%", style = MaterialTheme.typography.labelSmall)
-                    }
-                    Slider(
-                        value = level,
-                        onValueChange = {
-                            dragging = true
-                            level = it
-                        },
-                        onValueChangeFinished = {
-                            dragging = false
-                            onHardwareVolume!!(level.roundToInt())
-                        },
-                        valueRange = 0f..100f,
-                        enabled = hardwareMasterEnabled
-                    )
-                }
-            } else if (device.state == ConnectionState.PLAYING) {
-                Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Vol", style = MaterialTheme.typography.labelSmall)
-                        Text("${(device.volume * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall)
-                    }
-                    Slider(value = device.volume, onValueChange = onVolume)
-                }
+                PillVolumeBar(
+                    valuePct = hardwareAudio!!.volume,
+                    muted = hardwareAudio.muted,
+                    enabled = hardwareMasterEnabled,
+                    height = 36.dp,
+                    onCommit = { onHardwareVolume!!(it) }
+                )
+            } else if (isPlaying) {
+                PillVolumeBar(
+                    valuePct = (device.volume * 100f).roundToInt(),
+                    enabled = true,
+                    height = 36.dp,
+                    onLiveChange = { onVolume(it / 100f) },
+                    onCommit = { onVolume(it / 100f) }
+                )
             }
 
-            if (device.state == ConnectionState.PLAYING) {
+            if (isPlaying) {
                 TextButton(
                     onClick = { showTiming = !showTiming },
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
                 ) {
-                    Text(if (showTiming) "Hide sync (${device.syncTrimMs}ms)" else "Sync ${device.syncTrimMs}ms",
-                        style = MaterialTheme.typography.labelSmall)
+                    Text(
+                        if (showTiming) "Hide sync (${device.syncTrimMs}ms)" else "Sync ${device.syncTrimMs}ms",
+                        style = MaterialTheme.typography.labelSmall
+                    )
                 }
                 if (showTiming) {
                     Slider(
@@ -2022,25 +2133,20 @@ internal fun SpeakerCard(
                 }
             }
             if (useHardwareMaster) {
-                val hwVol = hardwareAudio!!.volume
-                var level by remember(device.id) { mutableFloatStateOf(hwVol.toFloat()) }
-                var dragging by remember(device.id) { mutableStateOf(false) }
-                LaunchedEffect(hwVol) {
-                    if (!dragging) level = hwVol.toFloat()
-                }
-                Text("Master volume ${level.roundToInt()}%", style = MaterialTheme.typography.bodySmall)
-                Slider(
-                    value = level,
-                    onValueChange = {
-                        dragging = true
-                        level = it
-                    },
-                    onValueChangeFinished = {
-                        dragging = false
-                        onHardwareVolume!!(level.roundToInt())
-                    },
-                    valueRange = 0f..100f,
-                    enabled = hardwareMasterEnabled
+                PillVolumeBar(
+                    valuePct = hardwareAudio!!.volume,
+                    muted = hardwareAudio.muted,
+                    enabled = hardwareMasterEnabled,
+                    label = "Master",
+                    onCommit = { onHardwareVolume!!(it) }
+                )
+            } else if (device.state == ConnectionState.PLAYING) {
+                PillVolumeBar(
+                    valuePct = (device.volume * 100f).roundToInt(),
+                    enabled = true,
+                    label = "Cast volume",
+                    onLiveChange = { onVolume(it / 100f) },
+                    onCommit = { onVolume(it / 100f) }
                 )
             }
             if (device.state == ConnectionState.PLAYING) {

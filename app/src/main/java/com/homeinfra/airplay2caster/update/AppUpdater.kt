@@ -33,7 +33,7 @@ object AppUpdater {
 
     fun currentVersionName(context: Context): String = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName
-    }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.3.3"
+    }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.4.0"
 
     fun normalizeVersionParts(raw: String): List<Int> {
         val cleaned = raw.trim().removePrefix("v").removePrefix("V")
