@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.homeinfra.airplay2caster.control.MiniJson
+import com.homeinfra.airplay2caster.discovery.SpeakerDevice
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -55,6 +56,74 @@ internal fun encodeSpeakerGroups(groups: List<SpeakerGroup>): String {
         }
     }
     return MiniJson.stringify(payload)
+}
+
+internal fun decodeSpeakerOrder(raw: String?): List<String> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return runCatching {
+        val arr = MiniJson.parse(raw) as? List<*> ?: return emptyList()
+        buildList {
+            val seen = HashSet<String>()
+            for (entry in arr) {
+                val id = (entry as? String)?.trim().orEmpty()
+                if (id.isNotEmpty() && seen.add(id)) {
+                    add(id)
+                }
+            }
+        }
+    }.getOrDefault(emptyList())
+}
+
+internal fun encodeSpeakerOrder(order: List<String>): String {
+    val clean = buildList {
+        val seen = HashSet<String>()
+        for (entry in order) {
+            val id = entry.trim()
+            if (id.isNotEmpty() && seen.add(id)) {
+                add(id)
+            }
+        }
+    }
+    return MiniJson.stringify(clean)
+}
+
+internal fun sortSpeakersByCustomOrder(
+    speakers: List<SpeakerDevice>,
+    customOrder: List<String>
+): List<SpeakerDevice> {
+    if (customOrder.isEmpty()) {
+        return speakers.sortedWith(compareBy<SpeakerDevice> { it.name.lowercase() }.thenBy { it.id })
+    }
+    val rank = HashMap<String, Int>(customOrder.size)
+    customOrder.forEachIndexed { index, id ->
+        if (id !in rank) rank[id] = index
+    }
+    return speakers.sortedWith(
+        compareBy<SpeakerDevice> { rank[it.id] ?: Int.MAX_VALUE }
+            .thenBy { it.name.lowercase() }
+            .thenBy { it.id }
+    )
+}
+
+internal fun mergeReorderedSpeakerOrder(
+    visibleOrderedIds: List<String>,
+    existingSavedOrder: List<String>
+): List<String> {
+    val result = ArrayList<String>(visibleOrderedIds.size + existingSavedOrder.size)
+    val seen = HashSet<String>()
+    for (entry in visibleOrderedIds) {
+        val id = entry.trim()
+        if (id.isNotEmpty() && seen.add(id)) {
+            result.add(id)
+        }
+    }
+    for (entry in existingSavedOrder) {
+        val id = entry.trim()
+        if (id.isNotEmpty() && seen.add(id)) {
+            result.add(id)
+        }
+    }
+    return result
 }
 
 private val Context.dataStore by preferencesDataStore(name = "airplay2_caster_prefs")
@@ -167,6 +236,21 @@ class PreferencesStore(private val context: Context) {
     suspend fun saveSpeakerGroups(groups: List<SpeakerGroup>) {
         context.dataStore.edit {
             it[stringPreferencesKey("speaker_groups_json")] = encodeSpeakerGroups(groups)
+        }
+    }
+
+    fun observeSpeakerOrder(): Flow<List<String>> =
+        context.dataStore.data.map { decodeSpeakerOrder(it[stringPreferencesKey("speaker_order_json")]) }
+
+    suspend fun saveSpeakerOrder(order: List<String>) {
+        context.dataStore.edit {
+            it[stringPreferencesKey("speaker_order_json")] = encodeSpeakerOrder(order)
+        }
+    }
+
+    suspend fun clearSpeakerOrder() {
+        context.dataStore.edit {
+            it.remove(stringPreferencesKey("speaker_order_json"))
         }
     }
 }

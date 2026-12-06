@@ -11,6 +11,7 @@ import com.homeinfra.airplay2caster.control.SpeakerFullState
 import com.homeinfra.airplay2caster.control.buildHaEntityUniqueIds
 import com.homeinfra.airplay2caster.data.PreferencesStore
 import com.homeinfra.airplay2caster.data.SpeakerGroup
+import com.homeinfra.airplay2caster.data.mergeReorderedSpeakerOrder
 import com.homeinfra.airplay2caster.discovery.ConnectionState
 import com.homeinfra.airplay2caster.discovery.SpeakerDevice
 import com.homeinfra.airplay2caster.discovery.SpeakerDiscoveryHolder
@@ -70,6 +71,15 @@ class CastViewModel(application: Application) : AndroidViewModel(application) {
 
     val speakerLayoutColumns: StateFlow<Int> = prefs.observeSpeakerLayoutColumns()
         .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
+    private val _speakerOrderOverride = MutableStateFlow<List<String>?>(null)
+
+    val speakerOrder: StateFlow<List<String>> = combine(
+        prefs.observeSpeakerOrder(),
+        _speakerOrderOverride
+    ) { saved, override ->
+        override ?: saved
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val currentVersionName: String = AppUpdater.currentVersionName(application)
 
@@ -175,6 +185,27 @@ class CastViewModel(application: Application) : AndroidViewModel(application) {
     fun setSpeakerLayoutColumns(columns: Int) {
         viewModelScope.launch {
             prefs.saveSpeakerLayoutColumns(columns)
+        }
+    }
+
+    fun saveSpeakerOrder(visibleOrderedIds: List<String>) {
+        val merged = mergeReorderedSpeakerOrder(visibleOrderedIds, speakerOrder.value)
+        _speakerOrderOverride.value = merged
+        viewModelScope.launch {
+            prefs.saveSpeakerOrder(merged)
+            if (_speakerOrderOverride.value == merged) {
+                _speakerOrderOverride.value = null
+            }
+        }
+    }
+
+    fun resetSpeakerOrder() {
+        _speakerOrderOverride.value = emptyList()
+        viewModelScope.launch {
+            prefs.clearSpeakerOrder()
+            if (_speakerOrderOverride.value == emptyList<String>()) {
+                _speakerOrderOverride.value = null
+            }
         }
     }
 

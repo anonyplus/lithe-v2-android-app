@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.homeinfra.airplay2caster.data.sortSpeakersByCustomOrder
 import com.homeinfra.airplay2caster.discovery.ConnectionState
 import com.homeinfra.airplay2caster.discovery.SpeakerDevice
 
@@ -59,8 +60,9 @@ class QuickPickerActivity : ComponentActivity() {
                 val context = LocalContext.current
                 val speakers by viewModel.speakers.collectAsStateWithLifecycle()
                 val speakerGroups by viewModel.speakerGroups.collectAsStateWithLifecycle()
-                val sortedSpeakers = remember(speakers) {
-                    speakers.sortedWith(compareBy<SpeakerDevice> { it.name.lowercase() }.thenBy { it.id })
+                val speakerOrder by viewModel.speakerOrder.collectAsStateWithLifecycle()
+                val sortedSpeakers = remember(speakers, speakerOrder) {
+                    sortSpeakersByCustomOrder(speakers, speakerOrder)
                 }
                 val visibleSpeakers = remember(sortedSpeakers) {
                     sortedSpeakers.filter {

@@ -20,6 +20,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -41,6 +42,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -72,11 +74,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -85,6 +89,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -92,6 +97,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.homeinfra.airplay2caster.control.HardwareAudioSnapshot
 import com.homeinfra.airplay2caster.data.SpeakerGroup
+import com.homeinfra.airplay2caster.data.sortSpeakersByCustomOrder
 import com.homeinfra.airplay2caster.discovery.ConnectionState
 import com.homeinfra.airplay2caster.discovery.SpeakerDevice
 import com.homeinfra.airplay2caster.engine.QuickNotificationHelper
@@ -279,6 +285,7 @@ private fun SpeakerHome(
     val speakerGroups by cast.speakerGroups.collectAsStateWithLifecycle()
     val quickNotifEnabled by cast.quickNotificationEnabled.collectAsStateWithLifecycle()
     val speakerLayoutColumns by cast.speakerLayoutColumns.collectAsStateWithLifecycle()
+    val speakerOrder by cast.speakerOrder.collectAsStateWithLifecycle()
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
     val effectiveColumns = resolveSpeakerColumns(speakerLayoutColumns, screenWidthDp)
     val pairedRoomIds by management.pairedRoomIds.collectAsStateWithLifecycle()
@@ -308,8 +315,8 @@ private fun SpeakerHome(
         }
     }
     val activeCount = remember(speakers) { speakers.count { it.state.isSending() } }
-    val sortedSpeakers = remember(speakers) {
-        speakers.sortedWith(compareBy<SpeakerDevice> { it.name.lowercase() }.thenBy { it.id })
+    val sortedSpeakers = remember(speakers, speakerOrder) {
+        sortSpeakersByCustomOrder(speakers, speakerOrder)
     }
     val managedSpeakersList = remember(sortedSpeakers) {
         sortedSpeakers.filter {
@@ -469,7 +476,8 @@ private fun SpeakerHome(
                 onOpenBatchPair = {
                     management.clearBatchPairingStatus()
                     showBatchPairDialog = true
-                }
+                },
+                onReorderSpeakers = { cast.saveSpeakerOrder(it) }
             )
             selectedTab == HomeTab.GROUPS -> GroupsTab(
                 insets = insets,
@@ -543,11 +551,13 @@ private fun SpeakerHome(
             hasNotifPermission = hasNotifPermission,
             layoutColumns = speakerLayoutColumns,
             screenWidthDp = screenWidthDp,
+            hasCustomSpeakerOrder = speakerOrder.isNotEmpty(),
             unpairedCount = unpairedManagedList.size,
             updateBusy = updateBusy,
             updateMessage = updateMessage,
             hasPendingUpdate = updateInfo != null,
             onSelectLayoutColumns = { cast.setSpeakerLayoutColumns(it) },
+            onResetSpeakerOrder = { cast.resetSpeakerOrder() },
             onToggleQuickNotif = { enable ->
                 if (enable) {
                     hasNotifPermission = QuickNotificationHelper.canPostNotifications(context)
@@ -609,15 +619,72 @@ private fun SpeakersGridTab(
     onRequestNotificationPermission: () -> Unit,
     onRequestProjection: () -> Unit,
     onOpenRoom: (String) -> Unit,
-    onOpenBatchPair: () -> Unit
+    onOpenBatchPair: () -> Unit,
+    onReorderSpeakers: (List<String>) -> Unit
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
     val horizontalPad = if (columns >= 2) 10.dp else 14.dp
     val gridGap = if (columns >= 3 && screenWidthDp < 600) 6.dp else if (columns >= 2) 8.dp else 10.dp
     val compactGrid = columns >= 3 && screenWidthDp < 600
+    val horizontalPadPx = with(density) { horizontalPad.toPx() }
+    val gridState = rememberLazyGridState()
+    var dragOrderedIds by remember { mutableStateOf<List<String>?>(null) }
+    val displaySpeakers = remember(sortedSpeakers, dragOrderedIds) {
+        val overrideOrder = dragOrderedIds
+        if (overrideOrder == null) sortedSpeakers else sortSpeakersByCustomOrder(sortedSpeakers, overrideOrder)
+    }
+    val validSpeakerIds = remember(displaySpeakers) { displaySpeakers.map { it.id }.toSet() }
+    val currentValidSpeakerIds by rememberUpdatedState(validSpeakerIds)
+    val dragDropState = rememberSpeakerGridDragDropState(
+        gridState = gridState,
+        horizontalContentPaddingPx = horizontalPadPx,
+        validSpeakerIds = validSpeakerIds,
+        onDragStart = {
+            dragOrderedIds = sortedSpeakers.map { it.id }
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        },
+        onMove = { fromId, toId ->
+            val currentOrder = dragOrderedIds ?: sortedSpeakers.map { it.id }
+            val fromIndex = currentOrder.indexOf(fromId)
+            val toIndex = currentOrder.indexOf(toId)
+            if (fromIndex >= 0 && toIndex >= 0 && fromIndex != toIndex) {
+                val mutable = currentOrder.toMutableList()
+                val moved = mutable.removeAt(fromIndex)
+                mutable.add(toIndex, moved)
+                dragOrderedIds = mutable
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+        },
+        onDragEnd = {
+            val reordered = dragOrderedIds
+            dragOrderedIds = null
+            if (reordered != null && reordered != sortedSpeakers.map { it.id }) {
+                onReorderSpeakers(reordered)
+            }
+        }
+    )
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns.coerceIn(1, 5)),
-        modifier = Modifier.padding(insets),
+        state = gridState,
+        modifier = Modifier
+            .padding(insets)
+            .pointerInput(dragDropState, columns) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { offset ->
+                        dragDropState.onDragStart(offset, currentValidSpeakerIds)
+                    },
+                    onDrag = { change, dragAmount ->
+                        if (dragDropState.isDragging) {
+                            change.consume()
+                            dragDropState.onDrag(dragAmount, currentValidSpeakerIds)
+                        }
+                    },
+                    onDragEnd = { dragDropState.onDragEndOrCancel() },
+                    onDragCancel = { dragDropState.onDragEndOrCancel() }
+                )
+            },
         contentPadding = PaddingValues(start = horizontalPad, end = horizontalPad, top = 8.dp, bottom = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(gridGap),
         verticalArrangement = Arrangement.spacedBy(gridGap)
@@ -773,7 +840,7 @@ private fun SpeakersGridTab(
             }
         }
 
-        if (sortedSpeakers.isEmpty()) {
+        if (displaySpeakers.isEmpty()) {
             item(key = "looking", span = { GridItemSpan(maxLineSpan) }) {
                 Text(
                     "Looking for speakers on this Wi-Fi network...",
@@ -785,11 +852,12 @@ private fun SpeakersGridTab(
         }
 
         gridItems(
-            sortedSpeakers,
+            displaySpeakers,
             key = { it.id },
             contentType = { if (columns == 1) "speaker_list" else "speaker_grid" }
         ) { speaker ->
             val latestSpeaker by rememberUpdatedState(speaker)
+            val isDragged = dragDropState.draggingKey == speaker.id
             val roomOverview = managedRoomOverview(speaker.id, management)
             val hardwareAudio = roomOverview?.hardwareAudio
             val pttLive = isPttActive && speaker.speakerdPort != null &&
@@ -805,43 +873,62 @@ private fun SpeakersGridTab(
             }
             val hwMasterEnabled = hardwareAudio?.outputMode !in listOf(null, 1, 4) ||
                 hardwareAudio?.channelsLinked != false
-            if (columns == 1) {
-                val btStatusLabel = remember(
-                    speaker.name,
-                    hardwareAudio?.bluetoothConnected,
-                    hardwareAudio?.bluetoothPeerName,
-                    hardwareAudio?.bluetoothPeerAddr,
-                    hardwareAudio?.bluetoothLocalAddr
-                ) {
-                    formatBluetoothConnectionStatus(context, speaker.name, hardwareAudio)
-                }
-                SpeakerCard(
-                    device = speaker,
-                    btStatusLabel = btStatusLabel,
-                    onToggle = onToggle,
-                    onVolume = onVolume,
-                    onTrim = onTrim,
-                    onManage = onManage,
-                    roomOverview = roomOverview,
-                    pttLive = pttLive,
-                    hardwareAudio = hardwareAudio,
-                    hardwareMasterEnabled = hwMasterEnabled,
-                    onHardwareVolume = onHardwareVolume
-                )
+            val itemModifier = if (isDragged) {
+                Modifier
+                    .zIndex(1f)
+                    .graphicsLayer {
+                        val off = dragDropState.visualOffsetFor(speaker.id)
+                        translationX = off.x
+                        translationY = off.y
+                        scaleX = 1.03f
+                        scaleY = 1.03f
+                        shadowElevation = 12.dp.toPx()
+                        alpha = 0.96f
+                    }
             } else {
-                SpeakerGridCard(
-                    device = speaker,
-                    compact = compactGrid,
-                    onToggle = onToggle,
-                    onVolume = onVolume,
-                    onTrim = onTrim,
-                    onManage = onManage,
-                    roomOverview = roomOverview,
-                    pttLive = pttLive,
-                    hardwareAudio = hardwareAudio,
-                    hardwareMasterEnabled = hwMasterEnabled,
-                    onHardwareVolume = onHardwareVolume
-                )
+                Modifier.animateItem()
+            }
+            Box(modifier = itemModifier) {
+                if (columns == 1) {
+                    val btStatusLabel = remember(
+                        speaker.name,
+                        hardwareAudio?.bluetoothConnected,
+                        hardwareAudio?.bluetoothPeerName,
+                        hardwareAudio?.bluetoothPeerAddr,
+                        hardwareAudio?.bluetoothLocalAddr
+                    ) {
+                        formatBluetoothConnectionStatus(context, speaker.name, hardwareAudio)
+                    }
+                    SpeakerCard(
+                        device = speaker,
+                        btStatusLabel = btStatusLabel,
+                        onToggle = onToggle,
+                        onVolume = onVolume,
+                        onTrim = onTrim,
+                        onManage = onManage,
+                        roomOverview = roomOverview,
+                        pttLive = pttLive,
+                        hardwareAudio = hardwareAudio,
+                        hardwareMasterEnabled = hwMasterEnabled,
+                        onHardwareVolume = onHardwareVolume,
+                        isDragging = isDragged
+                    )
+                } else {
+                    SpeakerGridCard(
+                        device = speaker,
+                        compact = compactGrid,
+                        onToggle = onToggle,
+                        onVolume = onVolume,
+                        onTrim = onTrim,
+                        onManage = onManage,
+                        roomOverview = roomOverview,
+                        pttLive = pttLive,
+                        hardwareAudio = hardwareAudio,
+                        hardwareMasterEnabled = hwMasterEnabled,
+                        onHardwareVolume = onHardwareVolume,
+                        isDragging = isDragged
+                    )
+                }
             }
         }
     }
@@ -1260,11 +1347,13 @@ private fun AppSettingsDialog(
     hasNotifPermission: Boolean,
     layoutColumns: Int,
     screenWidthDp: Int,
+    hasCustomSpeakerOrder: Boolean,
     unpairedCount: Int,
     updateBusy: Boolean,
     updateMessage: String?,
     hasPendingUpdate: Boolean,
     onSelectLayoutColumns: (Int) -> Unit,
+    onResetSpeakerOrder: () -> Unit,
     onToggleQuickNotif: (Boolean) -> Unit,
     onOpenBatchPair: () -> Unit,
     onOpenHomeAssistant: () -> Unit,
@@ -1296,7 +1385,7 @@ private fun AppSettingsDialog(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Speakers layout", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "Choose List or Grid columns (Auto scales from 2 on phones up to 5 on wide tablets).",
+                        "Choose List or Grid columns (Auto scales from 2 on phones up to 5 on wide tablets). Long-press and drag any speaker to reorder.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1311,6 +1400,11 @@ private fun AppSettingsDialog(
                                 onClick = { onSelectLayoutColumns(cols) },
                                 label = { Text(label) }
                             )
+                        }
+                    }
+                    if (hasCustomSpeakerOrder) {
+                        OutlinedButton(onClick = onResetSpeakerOrder) {
+                            Text("Reset speaker order")
                         }
                     }
                 }
@@ -1848,7 +1942,8 @@ private fun SpeakerGridCard(
     pttLive: Boolean = false,
     hardwareAudio: HardwareAudioSnapshot? = null,
     hardwareMasterEnabled: Boolean = true,
-    onHardwareVolume: ((Int) -> Unit)? = null
+    onHardwareVolume: ((Int) -> Unit)? = null,
+    isDragging: Boolean = false
 ) {
     val canPlay = device.airplayPort != null || device.raopPort != null
     val auxEnabled = hardwareAudio?.auxEnabled == true
@@ -1876,8 +1971,11 @@ private fun SpeakerGridCard(
     }
     val containerColor by animateColorAsState(targetBg, label = "gridCardBg")
     val borderColor by animateColorAsState(
-        if (isPlaying) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-        else MaterialTheme.colorScheme.outlineVariant,
+        when {
+            isDragging -> MaterialTheme.colorScheme.primary
+            isPlaying -> MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+            else -> MaterialTheme.colorScheme.outlineVariant
+        },
         label = "gridCardBorder"
     )
     val dotColor = when {
@@ -1918,7 +2016,7 @@ private fun SpeakerGridCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(if (compact) 16.dp else 20.dp),
-        border = BorderStroke(1.dp, borderColor),
+        border = BorderStroke(if (isDragging) 2.dp else 1.dp, borderColor),
         colors = CardDefaults.cardColors(containerColor = containerColor)
     ) {
         Column(
@@ -2059,7 +2157,8 @@ internal fun SpeakerCard(
     pttLive: Boolean = false,
     hardwareAudio: HardwareAudioSnapshot? = null,
     hardwareMasterEnabled: Boolean = true,
-    onHardwareVolume: ((Int) -> Unit)? = null
+    onHardwareVolume: ((Int) -> Unit)? = null,
+    isDragging: Boolean = false
 ) {
     val canPlay = device.airplayPort != null || device.raopPort != null
     val auxEnabled = hardwareAudio?.auxEnabled == true
@@ -2088,6 +2187,7 @@ internal fun SpeakerCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
+        border = if (isDragging) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
