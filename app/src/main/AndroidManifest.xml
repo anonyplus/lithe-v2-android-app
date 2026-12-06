@@ -35,7 +35,7 @@
         <activity
             android:name=".ui.QuickPickerActivity"
             android:excludeFromRecents="true"
-            android:exported="false"
+            android:exported="true"
             android:launchMode="singleInstance"
             android:theme="@style/Theme.AirPlay2Caster.Sheet" />
 

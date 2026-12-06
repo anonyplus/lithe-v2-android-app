@@ -7,6 +7,13 @@
 -keep class com.dd.plist.** { *; }
 -dontwarn com.dd.plist.**
 
+# Keep core protocol, casting engine, and hardware control classes intact under R8
+-keep class com.homeinfra.airplay2caster.protocol.** { *; }
+-keep class com.homeinfra.airplay2caster.engine.** { *; }
+-keep class com.homeinfra.airplay2caster.control.** { *; }
+-keep class com.homeinfra.airplay2caster.audio.** { *; }
+-keep class com.homeinfra.airplay2caster.sync.** { *; }
+
 # Keep DataStore preferences & coroutine internals intact
 -keepclassmembers class * extends androidx.datastore.preferences.protobuf.GeneratedMessageLite {
     <fields>;

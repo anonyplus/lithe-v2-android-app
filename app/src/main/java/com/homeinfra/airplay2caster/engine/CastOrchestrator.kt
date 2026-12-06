@@ -43,11 +43,8 @@ object CastOrchestrator {
         onCaptureError: ((Throwable) -> Unit)? = null
     ) {
         if (projection === mediaProjection) return
-        val oldCapture = captureSource
+        captureSource?.stop()
         captureSource = null
-        if (oldCapture != null) {
-            scope.launch(Dispatchers.IO) { oldCapture.stop() }
-        }
         projection = mediaProjection
         if (ntpServer == null) {
             ntpServer = NtpTimingServer(masterClock).apply { start() }
@@ -134,6 +131,22 @@ object CastOrchestrator {
 
     fun setSyncTrim(deviceId: String, trimMs: Int) {
         workers[deviceId]?.updateSyncTrim(trimMs)
+    }
+
+    fun stopCaptureOnly() {
+        clearPendingConnects()
+        val oldCapture = captureSource
+        captureSource = null
+        val oldProj = projection
+        projection = null
+        val oldNtp = ntpServer
+        ntpServer = null
+
+        scope.launch(Dispatchers.IO) {
+            oldCapture?.let { runCatching { it.stop() } }
+            oldProj?.let { runCatching { it.stop() } }
+            oldNtp?.let { runCatching { it.stop() } }
+        }
     }
 
     fun stopAll() {

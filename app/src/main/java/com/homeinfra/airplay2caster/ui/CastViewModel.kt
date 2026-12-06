@@ -162,11 +162,11 @@ class CastViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setQuickNotificationEnabled(enabled: Boolean) {
+    fun setQuickNotificationEnabled(enabled: Boolean): Boolean {
         viewModelScope.launch {
             prefs.saveQuickNotificationEnabled(enabled)
         }
-        QuickNotificationHelper.sync(getApplication(), enabled)
+        return QuickNotificationHelper.sync(getApplication(), enabled)
     }
 
     fun startScanning() = discoveryManager.startScanning()
@@ -248,6 +248,7 @@ class CastViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onProjectionGranted(resultCode: Int, data: Intent) {
+        CastService.startProjection(getApplication(), resultCode, data)
         val pending = _pendingConnectDevices.value
         _pendingConnectDevices.value = emptyList()
         if (pending.isNotEmpty()) {
@@ -266,10 +267,7 @@ class CastViewModel(application: Application) : AndroidViewModel(application) {
                 if (readyQueue.isNotEmpty()) {
                     CastOrchestrator.queuePendingConnects(readyQueue)
                 }
-                CastService.startProjection(getApplication(), resultCode, data)
             }
-        } else {
-            CastService.startProjection(getApplication(), resultCode, data)
         }
     }
 

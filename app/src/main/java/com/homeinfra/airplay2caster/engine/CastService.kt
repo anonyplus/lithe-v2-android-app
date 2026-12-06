@@ -21,6 +21,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.service.quicksettings.TileService
+import android.widget.Toast
 import androidx.core.content.IntentCompat
 import com.homeinfra.airplay2caster.R
 import com.homeinfra.airplay2caster.discovery.ConnectionState
@@ -46,7 +47,7 @@ class CastService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var mediaSession: MediaSession
     private var groupSize = 0
-    private var hadActiveSpeakers = false
+    private var hadPlayingSpeakers = false
 
     private val remoteVolume = object : VolumeProvider(VOLUME_CONTROL_ABSOLUTE, 100, 0) {
         override fun onAdjustVolume(direction: Int) {
@@ -103,10 +104,14 @@ class CastService : Service() {
         }
     }
 
-    private fun shutdownSession() {
-        hadActiveSpeakers = false
+    private fun shutdownSession(clearStates: Boolean = true) {
+        hadPlayingSpeakers = false
         groupSize = 0
-        CastOrchestrator.stopAll()
+        if (clearStates) {
+            CastOrchestrator.stopAll()
+        } else {
+            CastOrchestrator.stopCaptureOnly()
+        }
         releasePerformanceLocks()
         val oldProj = mediaProjection
         mediaProjection = null
@@ -138,13 +143,12 @@ class CastService : Service() {
                 val activeCount = states.values.count { (st, _) ->
                     st == ConnectionState.PLAYING || st == ConnectionState.CONNECTING || st == ConnectionState.RECONNECTING
                 }
+                val errorCount = states.values.count { (st, _) -> st == ConnectionState.ERROR }
                 val playingVols = volumes.filterKeys { states[it]?.first == ConnectionState.PLAYING }
-                activeCount to playingVols
-            }.collect { (activeWorkers, playing) ->
-                if (activeWorkers > 0) {
-                    hadActiveSpeakers = true
-                }
+                Triple(activeCount, errorCount, playingVols)
+            }.collect { (activeWorkers, errorCount, playing) ->
                 if (playing.isNotEmpty()) {
+                    hadPlayingSpeakers = true
                     remoteVolume.setCurrentVolume((playing.values.average() * 100).roundToInt())
                 }
                 if (groupSize != playing.size) {
@@ -172,8 +176,10 @@ class CastService : Service() {
                     }
                     requestTileRefresh()
                 }
-                if (hadActiveSpeakers && activeWorkers == 0 && mediaProjection != null) {
-                    shutdownSession()
+                if (hadPlayingSpeakers && activeWorkers == 0 && errorCount == 0 && mediaProjection != null) {
+                    shutdownSession(clearStates = true)
+                } else if (!hadPlayingSpeakers && activeWorkers == 0 && errorCount > 0 && mediaProjection != null) {
+                    shutdownSession(clearStates = false)
                 }
             }
         }
@@ -206,6 +212,7 @@ class CastService : Service() {
                     _hasActiveProjection.value = false
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
+                    Toast.makeText(this, "Audio capture permission expired — please retry Cast", Toast.LENGTH_SHORT).show()
                     return START_NOT_STICKY
                 }
                 proj.registerCallback(projectionCallback, null)
@@ -213,11 +220,12 @@ class CastService : Service() {
                 try {
                     CastOrchestrator.setProjection(proj) { captureErr ->
                         android.util.Log.e("CastService", "Playback capture ended with error", captureErr)
-                        serviceScope.launch { shutdownSession() }
+                        serviceScope.launch { shutdownSession(clearStates = true) }
                     }
                 } catch (error: RuntimeException) {
                     android.util.Log.e("CastService", "Playback capture could not start", error)
-                    shutdownSession()
+                    Toast.makeText(this, "Audio capture failed to start: ${error.message ?: "error"}", Toast.LENGTH_SHORT).show()
+                    shutdownSession(clearStates = false)
                     return START_NOT_STICKY
                 }
                 acquirePerformanceLocks()

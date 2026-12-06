@@ -7,6 +7,7 @@ import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -90,6 +91,7 @@ import com.homeinfra.airplay2caster.control.HardwareAudioSnapshot
 import com.homeinfra.airplay2caster.data.SpeakerGroup
 import com.homeinfra.airplay2caster.discovery.ConnectionState
 import com.homeinfra.airplay2caster.discovery.SpeakerDevice
+import com.homeinfra.airplay2caster.engine.QuickNotificationHelper
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -222,9 +224,31 @@ private fun SpeakerHome(
             captureDenied = true
         }
     }
+    var hasNotifPermission by remember { mutableStateOf(QuickNotificationHelper.canPostNotifications(context)) }
+    val notifLifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(notifLifecycle, context) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotifPermission = QuickNotificationHelper.canPostNotifications(context)
+                if (hasNotifPermission && cast.quickNotificationEnabled.value) {
+                    cast.setQuickNotificationEnabled(true)
+                }
+            }
+        }
+        notifLifecycle.addObserver(observer)
+        onDispose { notifLifecycle.removeObserver(observer) }
+    }
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted && cast.quickNotificationEnabled.value) {
-            cast.setQuickNotificationEnabled(true)
+        hasNotifPermission = QuickNotificationHelper.canPostNotifications(context)
+        if (granted || hasNotifPermission) {
+            val posted = cast.setQuickNotificationEnabled(true)
+            Toast.makeText(
+                context,
+                if (posted) "Quick-access notification enabled" else "Enable app notifications in Android Settings",
+                Toast.LENGTH_SHORT
+            ).show()
+        } else {
+            Toast.makeText(context, "Notification permission denied", Toast.LENGTH_SHORT).show()
         }
     }
     val audioPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -487,19 +511,31 @@ private fun SpeakerHome(
         AppSettingsDialog(
             versionName = cast.currentVersionName,
             quickNotifEnabled = quickNotifEnabled,
+            hasNotifPermission = hasNotifPermission,
             unpairedCount = unpairedManagedList.size,
             updateBusy = updateBusy,
             updateMessage = updateMessage,
             hasPendingUpdate = updateInfo != null,
             onToggleQuickNotif = { enable ->
-                if (enable && Build.VERSION.SDK_INT >= 33 &&
-                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-                    PackageManager.PERMISSION_GRANTED
-                ) {
-                    cast.setQuickNotificationEnabled(true)
-                    notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                if (enable) {
+                    hasNotifPermission = QuickNotificationHelper.canPostNotifications(context)
+                    if (!hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                        PackageManager.PERMISSION_GRANTED
+                    ) {
+                        notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        val posted = cast.setQuickNotificationEnabled(true)
+                        Toast.makeText(
+                            context,
+                            if (posted) "Quick-access notification enabled"
+                            else "Allow notifications for Lithe Open in Android Settings",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 } else {
-                    cast.setQuickNotificationEnabled(enable)
+                    cast.setQuickNotificationEnabled(false)
+                    Toast.makeText(context, "Quick-access notification turned off", Toast.LENGTH_SHORT).show()
                 }
             },
             onOpenBatchPair = {
@@ -1156,6 +1192,7 @@ private fun IntercomTab(
 private fun AppSettingsDialog(
     versionName: String,
     quickNotifEnabled: Boolean,
+    hasNotifPermission: Boolean,
     unpairedCount: Int,
     updateBusy: Boolean,
     updateMessage: String?,
@@ -1183,13 +1220,18 @@ private fun AppSettingsDialog(
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("Quick-access notification", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "Keep a silent shortcut in the notification shade to pick speakers without keeping the app running.",
+                            if (hasNotifPermission) {
+                                "Pin a silent shortcut in your notification shade to pick speakers without keeping the app running."
+                            } else {
+                                "Notification permission needed — tap the switch to allow and pin the shortcut."
+                            },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (hasNotifPermission) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.error
                         )
                     }
                     Switch(
-                        checked = quickNotifEnabled,
+                        checked = quickNotifEnabled && hasNotifPermission,
                         onCheckedChange = onToggleQuickNotif
                     )
                 }
