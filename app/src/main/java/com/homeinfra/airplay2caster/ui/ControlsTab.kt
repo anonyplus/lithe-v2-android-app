@@ -40,6 +40,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import com.homeinfra.airplay2caster.control.confirmedOutput
 import com.homeinfra.airplay2caster.control.AdminStatusSnapshot
 import com.homeinfra.airplay2caster.control.HardwareAudioSnapshot
 import com.homeinfra.airplay2caster.control.ManagedSetting
@@ -58,6 +59,12 @@ private val PRESET_BANDS = mapOf(
     3 to Triple(4, 2, 3),  // Pop
     4 to Triple(7, 0, 3)   // Hip Hop
 )
+
+private fun toneValues(settings: Map<String, ManagedSetting>, prefix: String = "") =
+    listOf("bass", "mid", "treble").map { field ->
+        val observation = settings[prefix + field]?.takeIf { it.fresh }
+        (observation?.reported as? Number)?.toInt()?.takeIf { it in -6..6 }
+    }
 
 private val EQ_OPTIONS = (-6..6).associateWith { "%+d".format(it) }
 
@@ -148,10 +155,10 @@ fun ManagedRoomScreen(
         if (state == null) {
             item { Text("Checking speaker (${device.host})...", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         } else {
-            state.error?.let { error ->
+            if (state.paired) state.error?.let { error ->
                 item { Text(error, color = MaterialTheme.colorScheme.error) }
             }
-            state.notice?.let { notice -> item { Text(notice) } }
+            if (state.paired) state.notice?.let { notice -> item { Text(notice) } }
             if (!state.paired) {
                 item {
                     PairingCard(
@@ -180,7 +187,7 @@ fun ManagedRoomScreen(
                     }
                 }
             }
-            if (snapshot != null) {
+            if (state.paired && snapshot != null) {
                 item(key = "status", contentType = "status") {
                     val statusLine = when {
                         !state.online -> "Offline | last known values"
@@ -273,7 +280,11 @@ fun ManagedRoomScreen(
                 val toneLocked = presetIdx != 0
                 val presetName = SpeakerControlConstants.PRESET_OPTIONS[presetIdx] ?: "Preset"
                 item(key = "master_volume", contentType = "card") {
-                    val outputMode = (settings["output"]?.reported as? Number)?.toInt() ?: 1
+                    val outputMode = confirmedOutput(settings["output"], snapshot.hardwareConnected, hw?.outputMode)
+                    if (outputMode == null) {
+                        Text("Playback output unconfirmed. Waiting for matching speaker and amplifier readings. Announcement output is separate.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
                     SpeakerVolumeSection(
                         device = device,
                         hw = state.hardwareAudio,
@@ -304,10 +315,8 @@ fun ManagedRoomScreen(
                     )
                 }
                 item(key = "ptt", contentType = "card") {
-                    val sensitivity by model.micSensitivity.collectAsStateWithLifecycle(50)
                     IntercomSection(
-                        micSensitivity = sensitivity,
-                        onMicSensitivity = model::setMicSensitivity,
+                        model = model,
                         device = device,
                         pttStreaming = state.pttStreaming,
                         pttStatus = state.pttStatus,
@@ -343,7 +352,7 @@ fun ManagedRoomScreen(
                                     val summary = buildList {
                                         add(presetName)
                                         if (loudnessOn) add("Loudness")
-                                        if (nightOn) add("Quiet mode")
+                                        if (nightOn) add("Night mode")
                                     }.joinToString(" | ")
                                     Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     val effective = listOf("Bass" to "eq_bass_effective", "Mid" to "eq_mid_effective", "Treble" to "eq_treble_effective")
@@ -372,7 +381,7 @@ fun ManagedRoomScreen(
                                 FilterChip(
                                     selected = nightOn,
                                     onClick = { model.set(device, "night_mode", !nightOn) },
-                                    label = { Text("Quiet mode") },
+                                    label = { Text("Night mode") },
                                     enabled = enabled
                                 )
                             }
@@ -388,25 +397,57 @@ fun ManagedRoomScreen(
                                     SettingRow("Treble", "${"%+d".format(pt)} ($presetName)") {}
                                 } else {
                                     Text("Saved EQ", style = MaterialTheme.typography.labelLarge)
-                                    Text("Loudness adds its profile below. Quiet mode takes priority. Turning a mode off restores this EQ.", style = MaterialTheme.typography.bodySmall)
-                                    SettingMenu("Bass", settings["bass"], EQ_OPTIONS, enabled) { model.set(device, "bass", it) }
-                                    SettingMenu("Mid", settings["mid"], EQ_OPTIONS, enabled) { model.set(device, "mid", it) }
-                                    SettingMenu("Treble", settings["treble"], EQ_OPTIONS, enabled) { model.set(device, "treble", it) }
+                                    Text("Loudness adds its profile below. Night mode takes priority. Turning a mode off restores this EQ.", style = MaterialTheme.typography.bodySmall)
+                                    ToneEditor(toneValues(settings), enabled) { field, value ->
+                                        model.set(device, field, value)
+                                    }
                                 }
                                 if (settings.containsKey("loudness_bass")) {
                                     Text("Loudness profile", style = MaterialTheme.typography.labelLarge)
-                                    SettingMenu("Bass adjustment", settings["loudness_bass"], EQ_OPTIONS, enabled) { model.set(device, "loudness_bass", it) }
-                                    SettingMenu("Mid adjustment", settings["loudness_mid"], EQ_OPTIONS, enabled) { model.set(device, "loudness_mid", it) }
-                                    SettingMenu("Treble adjustment", settings["loudness_treble"], EQ_OPTIONS, enabled) { model.set(device, "loudness_treble", it) }
+                                    ToneEditor(toneValues(settings, "loudness_"), enabled) { field, value ->
+                                        model.set(device, "loudness_$field", value)
+                                    }
                                 }
                                 SettingMenu("Balance", settings["balance"], EQ_OPTIONS, enabled) { model.set(device, "balance", it) }
-                                SettingMenu("Output", settings["output"], SpeakerControlConstants.OUTPUT_OPTIONS, enabled) {
+                                SettingMenu("Playback output", settings["output"]?.let { setting ->
+                                    val verified = confirmedOutput(setting, snapshot.hardwareConnected, hw?.outputMode)
+                                    setting.copy(reported = verified, fresh = verified != null)
+                                }, SpeakerControlConstants.OUTPUT_OPTIONS, enabled && !state.pttStreaming) {
                                     model.set(device, "output", it)
                                 }
-                                SettingToggle("Loudness", settings["loudness"], enabled) { model.set(device, "loudness", it) }
-                                SettingToggle("Quiet mode", settings["night_mode"], enabled) { model.set(device, "night_mode", it) }
                             }
                         }
+                    }
+                }
+            }
+            if (state.paired) {
+                item(key = "unpair") {
+                    var confirming by remember(device.id) { mutableStateOf(false) }
+                    OutlinedButton(onClick = { confirming = true }, enabled = !state.busy && !state.pttStreaming) {
+                        Text("Unpair this phone")
+                    }
+                    if (confirming) {
+                        AlertDialog(
+                            onDismissRequest = { confirming = false },
+                            title = { Text("Unpair from ${device.name}?") },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text("Unpair revokes this phone’s management access on the speaker. Home Assistant, Wi-Fi and other clients stay connected.")
+                                    Text("For older pairings or an offline speaker, forgetting deletes only this phone’s login. Its grant may still work on the speaker.")
+                                    TextButton(onClick = {
+                                        confirming = false
+                                        model.unpair(device, localOnly = true)
+                                    }) { Text("Forget on phone") }
+                                }
+                            },
+                            confirmButton = {
+                                Button(onClick = {
+                                    confirming = false
+                                    model.unpair(device, localOnly = false)
+                                }) { Text("Unpair") }
+                            },
+                            dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancel") } }
+                        )
                     }
                 }
             }
@@ -507,7 +548,7 @@ fun ManagedRoomScreen(
 private fun SpeakerVolumeSection(
     device: SpeakerDevice,
     hw: HardwareAudioSnapshot?,
-    outputMode: Int,
+    outputMode: Int?,
     enabled: Boolean,
     pttStreaming: Boolean = false,
     onVolume: (Int) -> Unit,
@@ -516,11 +557,11 @@ private fun SpeakerVolumeSection(
     onMute: (Boolean) -> Unit
 ) {
     val current = hw ?: HardwareAudioSnapshot()
-    val mode = current.outputMode ?: outputMode
+    val mode = outputMode
     val stereo = mode == 1 || mode == 4
     val stereoTrimsEnabled = stereo && !current.bluetoothConnected
-    val masterEnabled = enabled && hw != null && (!stereo || current.channelsLinked)
-    val outputName = SpeakerControlConstants.OUTPUT_OPTIONS[mode] ?: "Stereo"
+    val masterEnabled = enabled && hw != null && (mode != null || current.channelsLinked) && (!stereo || current.channelsLinked)
+    val outputName = SpeakerControlConstants.OUTPUT_OPTIONS[mode] ?: "Unconfirmed"
     SettingSection("Speaker Volume") {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -808,8 +849,7 @@ private fun BluetoothSecuritySection(
 
 @Composable
 private fun IntercomSection(
-    micSensitivity: Int,
-    onMicSensitivity: (Int) -> Unit,
+    model: ManagedSpeakerViewModel,
     device: SpeakerDevice,
     pttStreaming: Boolean,
     pttStatus: String,
@@ -821,13 +861,7 @@ private fun IntercomSection(
     onSetVolume: (String, Int) -> Unit
 ) {
     SettingSection("Push-to-Talk & AES67") {
-        var sensitivity by remember(micSensitivity) { mutableFloatStateOf(micSensitivity.toFloat()) }
-        Text("Mic sensitivity: " + sensitivity.roundToInt() + "%")
-        Slider(value = sensitivity, onValueChange = { sensitivity = it },
-            onValueChangeFinished = { onMicSensitivity(sensitivity.roundToInt()) },
-            valueRange = 0f..100f)
-        Text("Higher sensitivity keeps quieter words. Lower sensitivity reduces background noise.",
-            style = MaterialTheme.typography.bodySmall)
+        MicrophoneControls(model)
         Text(
             pttStatus,
             style = MaterialTheme.typography.bodySmall,
@@ -858,7 +892,12 @@ private fun IntercomSection(
                 onSetVolume("announcement_output", it)
             }
         }
-        SoftwareVolumeRow(device.id, "AES67 Volume", settings["volume_aes67_mic"], enabled) {
+        SoftwareVolumeRow(device.id, "Phone push-to-talk volume", settings["volume_phone_ptt"], enabled && !pttStreaming) {
+            onSetVolume("volume_phone_ptt", it)
+        }
+        Text("Phone push-to-talk uses the first level when you start talking. The external AES67 level is for a separate network microphone. During a call, use speaker volume to adjust the live announcement.",
+            style = MaterialTheme.typography.bodySmall)
+        SoftwareVolumeRow(device.id, "External AES67 microphone", settings["volume_aes67_mic"], enabled) {
             onSetVolume("volume_aes67_mic", it)
         }
     }
@@ -1340,8 +1379,8 @@ private fun PairingCard(
         notice?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
         }
-        Button(enabled = enabled && pin.length == 8, onClick = { onPair(pin) }) {
-            Text(if (enabled) "Pair" else "Pairing...")
+        Button(enabled = enabled && pin.length == 8, onClick = { onPair(pin); pin = "" }) {
+            Text(if (!enabled) "Pairing…" else if (error != null) "Retry" else "Pair")
         }
     }
 }
@@ -1544,9 +1583,9 @@ fun StockSpeakerRoomScreen(
                             val (pb, pm, pt) = PRESET_BANDS[mcu.presetIndex] ?: Triple(0, 0, 0)
                             Text("Using ${mcu.presetName} EQ (Bass ${"%+d".format(pb)}, Mid ${"%+d".format(pm)}, Treble ${"%+d".format(pt)}).", style = MaterialTheme.typography.bodySmall)
                         } else {
-                            SimpleChoiceRow("Bass", "%+d".format(mcu.bass), EQ_OPTIONS) { cast.setMcuToneOrBalance(device, "bass", it) }
-                            SimpleChoiceRow("Mid", "%+d".format(mcu.mid), EQ_OPTIONS) { cast.setMcuToneOrBalance(device, "mid", it) }
-                            SimpleChoiceRow("Treble", "%+d".format(mcu.treble), EQ_OPTIONS) { cast.setMcuToneOrBalance(device, "treble", it) }
+                            ToneEditor(listOf(mcu.bass, mcu.mid, mcu.treble), true) { field, value ->
+                                cast.setMcuToneOrBalance(device, field, value)
+                            }
                         }
                         SimpleChoiceRow("Balance", "%+d".format(mcu.balance), EQ_OPTIONS) { cast.setMcuToneOrBalance(device, "balance", it) }
                         SimpleChoiceRow("Output", mcu.outputName, SpeakerControlConstants.OUTPUT_OPTIONS) { cast.setMcuOutputMode(device, it) }

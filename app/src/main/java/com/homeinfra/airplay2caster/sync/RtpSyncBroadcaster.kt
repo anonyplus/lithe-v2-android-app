@@ -20,19 +20,28 @@ class RtpSyncBroadcaster(private val clock: MasterClock) {
         currentFrame: Long,
         baseDelayMs: Int,
         speakerTrimMs: Int,
-        frameCaptureNano: Long = System.nanoTime()
+        frameCaptureNano: Long,
+        first: Boolean
     ) {
-        val rtpNow = clock.rtpTimestampForFrame(currentFrame)
-        val rtpAtPlayout = (rtpNow + ((baseDelayMs + speakerTrimMs) * 44100L / 1000L)) and 0xFFFFFFFFL
-        val ntpAtPlayout = clock.ntp64ForNano(frameCaptureNano, baseDelayMs + speakerTrimMs)
-
-        val bb = ByteBuffer.wrap(pkt).order(ByteOrder.BIG_ENDIAN)
-        bb.put(0x90.toByte()) // RTP v2 + extension bit
-        bb.put(0xD4.toByte()) // PT=84 Sync with marker
-        bb.putShort(7)
-        bb.putInt(rtpNow.toInt())
-        bb.putLong(ntpAtPlayout)
-        bb.putInt(rtpAtPlayout.toInt())
+        writeSyncPacket(currentFrame, baseDelayMs, speakerTrimMs, frameCaptureNano, first)
         socket.send(DatagramPacket(pkt, pkt.size, targetAddr, controlPort))
+    }
+
+    internal fun writeSyncPacket(
+        frame: Long, delayMs: Int, trimMs: Int, captureNano: Long, first: Boolean
+    ): ByteArray {
+        // Keep the advertised latency identical across rooms. Put room trim on
+        // the reference time so receivers with a fixed latency also honour it.
+        val rtp = clock.rtpTimestampForFrame(frame)
+        val delaySamples = delayMs * 44_100L / 1_000L
+        ByteBuffer.wrap(pkt).order(ByteOrder.BIG_ENDIAN).apply {
+            put((if (first) 0x90 else 0x80).toByte())
+            put(0xD4.toByte())
+            putShort(7)
+            putInt((rtp - delaySamples).toInt())
+            putLong(clock.ntp64ForNano(captureNano, trimMs))
+            putInt(rtp.toInt())
+        }
+        return pkt
     }
 }

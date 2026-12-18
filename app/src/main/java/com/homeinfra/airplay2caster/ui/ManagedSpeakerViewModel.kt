@@ -53,6 +53,7 @@ data class ManagementState(
 
 class ManagedSpeakerViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = PreferencesStore(app)
+    private val sessions = ConcurrentHashMap<String, Long>()
     private val locks = ConcurrentHashMap<String, Mutex>()
     private val _rooms = MutableStateFlow<Map<String, ManagementState>>(emptyMap())
     val rooms = _rooms.asStateFlow()
@@ -62,17 +63,24 @@ class ManagedSpeakerViewModel(app: Application) : AndroidViewModel(app) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
     private val _batchPairingBusy = MutableStateFlow(false)
     val batchPairingBusy = _batchPairingBusy.asStateFlow()
-    private val _batchPairingStatus = MutableStateFlow<String?>(null)
-    val batchPairingStatus = _batchPairingStatus.asStateFlow()
+    private val _batchPairingStatus = MutableStateFlow<List<PairOutcome>>(emptyList())
+    internal val batchPairingStatus = _batchPairingStatus.asStateFlow()
     private val pttStreamer = Aes67PttStreamer(app.applicationContext)
     private var activePttRoomId: String? = null
     val micSensitivity = prefs.micSensitivity
+    val micLevel = prefs.micLevel
+    val micDamping = prefs.micDamping
+
+    fun setMicLevel(value: Int) { viewModelScope.launch { prefs.saveMicLevel(value) } }
+    fun setMicDamping(value: Int) { viewModelScope.launch { prefs.saveMicDamping(value) } }
 
     fun setMicSensitivity(value: Int) {
         viewModelScope.launch { prefs.saveMicSensitivity(value) }
     }
 
     init {
+        viewModelScope.launch { prefs.micLevel.collect { pttStreamer.micLevel = it } }
+        viewModelScope.launch { prefs.micDamping.collect { pttStreamer.micDamping = it } }
         viewModelScope.launch {
             prefs.micSensitivity.collect { pttStreamer.micSensitivity = it }
         }
@@ -217,11 +225,12 @@ class ManagedSpeakerViewModel(app: Application) : AndroidViewModel(app) {
         while (currentCoroutineContext().isActive) {
             try {
                 val ep = endpoint(device)
+                val generation = sessions[device.id]
                 val token = credential(ep)
                 if (token == null) {
                     consecutiveFailures = 0
                     update(device.id) { previous ->
-                        if (!previous.paired && previous.online) {
+                        if (sessions[device.id] != generation || (!previous.paired && previous.online)) {
                             previous
                         } else {
                             previous.copy(online = true, paired = false, error = null)
@@ -236,11 +245,12 @@ class ManagedSpeakerViewModel(app: Application) : AndroidViewModel(app) {
                         baseUrl = ep.url,
                         token = token,
                         fingerprint = ep.fingerprint,
-                        isCancelled = { !ctx.isActive },
+                        isCancelled = { !ctx.isActive || sessions[device.id] != generation },
                         onHardwareAudio = { hw ->
                             backoffMs = 1_000L
                             consecutiveFailures = 0
                             update(device.id) { previous ->
+                                if (sessions[device.id] != generation) return@update previous
                                 previous.copy(
                                     hardwareAudio = hw,
                                     online = true,
@@ -253,6 +263,7 @@ class ManagedSpeakerViewModel(app: Application) : AndroidViewModel(app) {
                         backoffMs = 1_000L
                         consecutiveFailures = 0
                         update(device.id) { previous ->
+                            if (sessions[device.id] != generation) return@update previous
                             val last = previous.snapshot
                             val usable = last == null || last.bootId != snap.bootId || last.revision <= snap.revision
                             previous.copy(
@@ -281,11 +292,29 @@ class ManagedSpeakerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun pair(device: SpeakerDevice, pin: String) = action(device, "Pairing with speaker...") { ep ->
         pairInternal(device, ep, pin)
-        "Paired with speaker"
+    }
+
+    fun unpair(device: SpeakerDevice, localOnly: Boolean) = action(device, "Unpairing…") { ep ->
+        if (!localOnly) {
+            val token = checkNotNull(credential(ep)) { "Already unpaired" }
+            val grant = checkNotNull(prefs.grantId(ep.identity)?.takeIf { it.isNotBlank() }) {
+                "This older pairing has no saved grant ID. Choose Forget on phone to remove it locally."
+            }
+            withContext(Dispatchers.IO) {
+                SpeakerControlClient.revokeManagement(ep.url, token, ep.fingerprint, grant)
+            }
+        }
+        stopPtt(device)
+        prefs.forgetManagement(ep.identity)
+        sessions.merge(device.id, 1L, Long::plus)
+        update(device.id) { ManagementState() }
+        if (localOnly) "Forgot this phone’s login. The speaker grant may still be valid."
+        else "Unpaired this phone from ${device.name}"
+
     }
 
     fun clearBatchPairingStatus() {
-        _batchPairingStatus.value = null
+        _batchPairingStatus.value = emptyList()
     }
 
     fun pairMultiple(devices: List<SpeakerDevice>, pin: String) {
@@ -293,7 +322,7 @@ class ManagedSpeakerViewModel(app: Application) : AndroidViewModel(app) {
         val targets = devices.distinctBy { it.id }
         if (targets.isEmpty() || cleanPin.length != 8 || _batchPairingBusy.value) return
         _batchPairingBusy.value = true
-        _batchPairingStatus.value = "Pairing ${targets.size} speaker(s)..."
+        clearBatchPairingStatus()
         viewModelScope.launch {
             try {
                 val results = coroutineScope {
@@ -304,39 +333,37 @@ class ManagedSpeakerViewModel(app: Application) : AndroidViewModel(app) {
                                     update(dev.id) { it.copy(busy = true, notice = "Pairing...", error = null) }
                                     try {
                                         val ep = endpoint(dev)
-                                        pairInternal(dev, ep, cleanPin)
-                                        update(dev.id) { it.copy(notice = "Paired with speaker", error = null) }
+                                        val message = pairInternal(dev, ep, cleanPin)
+                                        update(dev.id) { it.copy(notice = message, error = null) }
+                                        PairOutcome(dev.id, dev.name, true, message)
                                     } finally {
                                         update(dev.id) { it.copy(busy = false) }
                                     }
                                 }
                             }.fold(
-                                onSuccess = { "${dev.name}: Paired" },
+                                onSuccess = { it },
                                 onFailure = { err ->
                                     if (err is CancellationException) throw err
                                     val msg = friendlyPairingError(err, dev.host)
                                     update(dev.id) { it.copy(notice = null, error = msg) }
-                                    "${dev.name}: $msg"
+                                    PairOutcome(dev.id, dev.name, false, msg)
                                 }
                             )
                         }
                     }.awaitAll()
                 }
-                val okCount = results.count { it.endsWith(": Paired") }
-                _batchPairingStatus.value = "Paired $okCount of ${targets.size}:\n" + results.joinToString("\n")
+                _batchPairingStatus.value = results
             } finally {
                 _batchPairingBusy.value = false
             }
         }
     }
 
-    private suspend fun pairInternal(device: SpeakerDevice, ep: Endpoint, pin: String) {
-        val savedFingerprint = prefs.observeManagementPinning(ep.identity).first()
-        if (savedFingerprint != null && savedFingerprint != ep.fingerprint) {
-            // Entering the 8-digit Management PIN explicitly authorizes trusting a regenerated speaker certificate.
-            prefs.clearManagementPinning(ep.identity)
-            prefs.saveSpeakerdToken(ep.identity, "")
-            prefs.clearSpeakerdAdminToken(ep.identity)
+    private suspend fun pairInternal(device: SpeakerDevice, ep: Endpoint, pin: String): String {
+        if (prefs.observeManagementPinning(ep.identity).first() == ep.fingerprint) {
+            credential(ep)?.let { token ->
+                if (_rooms.value[device.id]?.paired == true) return refreshAfterPair(device, ep, token)
+            }
         }
         val result = withContext(Dispatchers.IO) {
             try {
@@ -352,9 +379,21 @@ class ManagedSpeakerViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         check(result.deviceId == ep.identity) { "Speaker identity does not match discovery" }
-        prefs.saveManagementCredential(ep.identity, ep.fingerprint, result.token)
+        prefs.saveManagementCredential(ep.identity, ep.fingerprint, result.token, result.tokenId)
+        sessions.merge(device.id, 1L, Long::plus)
         update(device.id) { it.copy(paired = true, online = true, error = null) }
-        read(device, ep, result.token)
+        return refreshAfterPair(device, ep, result.token)
+    }
+
+    private suspend fun refreshAfterPair(device: SpeakerDevice, ep: Endpoint, token: String): String {
+        return try {
+            read(device, ep, token)
+            "Paired"
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            "Paired · controls will retry when connected"
+        }
     }
 
     private fun friendlyPairingError(error: Throwable, host: String): String {

@@ -117,7 +117,7 @@ data class McuSettingsState(
         get() = SpeakerControlConstants.PRESET_OPTIONS[presetIndex] ?: "Normal"
 
     val outputName: String
-        get() = SpeakerControlConstants.OUTPUT_OPTIONS[outputMode] ?: "Stereo"
+        get() = SpeakerControlConstants.OUTPUT_OPTIONS[outputMode] ?: "Unconfirmed"
 
     val isToneLockedByPreset: Boolean
         get() = presetIndex != 0
@@ -213,6 +213,15 @@ data class ManagedSetting(
     val fresh: Boolean,
     val provenance: String
 )
+
+// The same fresh readback used by HA, cross-checked against the amplifier when available.
+internal fun confirmedOutput(setting: ManagedSetting?, connected: Boolean, amplifier: Int?): Int? {
+    if (setting == null || !setting.fresh || setting.provenance.contains("simulat")) return null
+    if (!connected && !setting.provenance.startsWith("daemon_")) return null
+    val mode = (setting.reported as? Number)?.toInt() ?: return null
+    if (mode !in SpeakerControlConstants.OUTPUT_OPTIONS || (amplifier != null && mode != amplifier)) return null
+    return mode
+}
 
 @Immutable
 data class ManagedSnapshot(

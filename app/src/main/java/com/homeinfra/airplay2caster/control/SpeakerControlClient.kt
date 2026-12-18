@@ -543,6 +543,12 @@ object SpeakerControlClient {
         )
     }
 
+    fun revokeManagement(baseUrl: String, token: String, fingerprint: String, grantId: String) {
+        require(grantId.matches(Regex("[0-9a-f]{16}")))
+        httpJsonRequest("DELETE", "$baseUrl/v1/pairing/tokens/$grantId",
+            bearerToken = token, expectedFingerprint = fingerprint)
+    }
+
     fun fetchManagedState(baseUrl: String, token: String, fingerprint: String): ManagedSnapshot {
         val response = httpJsonRequest("GET", "$baseUrl/v1/state", bearerToken = token,
             expectedFingerprint = fingerprint)

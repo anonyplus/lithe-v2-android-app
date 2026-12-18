@@ -291,6 +291,7 @@ private fun SpeakerHome(
     val pairedRoomIds by management.pairedRoomIds.collectAsStateWithLifecycle()
     val batchPairingBusy by management.batchPairingBusy.collectAsStateWithLifecycle()
     val batchPairingStatus by management.batchPairingStatus.collectAsStateWithLifecycle()
+    val autoCheckUpdates by cast.autoCheckUpdates.collectAsStateWithLifecycle(true)
     val updateInfo by cast.updateInfo.collectAsStateWithLifecycle()
     val updateBusy by cast.updateBusy.collectAsStateWithLifecycle()
     val updateProgress by cast.updateProgress.collectAsStateWithLifecycle()
@@ -524,7 +525,7 @@ private fun SpeakerHome(
             managedSpeakers = managedSpeakersList,
             unpairedIds = unpairedManagedList.map { it.id }.toSet(),
             busy = batchPairingBusy,
-            statusMessage = batchPairingStatus,
+            results = batchPairingStatus,
             onPairSelected = { selected, pin -> management.pairMultiple(selected, pin) },
             onDismiss = { showBatchPairDialog = false }
         )
@@ -547,6 +548,8 @@ private fun SpeakerHome(
     if (showAppSettings) {
         AppSettingsDialog(
             versionName = cast.currentVersionName,
+            autoCheckUpdates = autoCheckUpdates,
+            onAutoCheckUpdates = cast::setAutoCheckUpdates,
             quickNotifEnabled = quickNotifEnabled,
             hasNotifPermission = hasNotifPermission,
             layoutColumns = speakerLayoutColumns,
@@ -1174,6 +1177,13 @@ private fun IntercomTab(
                 }
             }
 
+            item(key = "ptt_microphone") {
+                ElevatedCard(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        MicrophoneControls(management)
+                    }
+                }
+            }
             item(key = "ptt_targets_card") {
                 Card(
                     shape = RoundedCornerShape(20.dp),
@@ -1342,6 +1352,8 @@ private fun IntercomTab(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AppSettingsDialog(
+    autoCheckUpdates: Boolean,
+    onAutoCheckUpdates: (Boolean) -> Unit,
     versionName: String,
     quickNotifEnabled: Boolean,
     hasNotifPermission: Boolean,
@@ -1452,7 +1464,7 @@ private fun AppSettingsDialog(
                         )
                     }
                     OutlinedButton(onClick = onOpenBatchPair) {
-                        Text("Pair")
+                        Text("Manage")
                     }
                 }
 
@@ -1477,6 +1489,10 @@ private fun AppSettingsDialog(
                 HorizontalDivider()
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Check for updates on startup", Modifier.weight(1f))
+                        Switch(checked = autoCheckUpdates, onCheckedChange = onAutoCheckUpdates)
+                    }
                     Text("Lithe Open v$versionName", style = MaterialTheme.typography.titleSmall)
                     Text(
                         updateMessage ?: "GitHub Releases (anonyplus/lithe-v2-android-app)",
@@ -1510,83 +1526,81 @@ private fun BatchPairDialog(
     managedSpeakers: List<SpeakerDevice>,
     unpairedIds: Set<String>,
     busy: Boolean,
-    statusMessage: String?,
+    results: List<PairOutcome>,
     onPairSelected: (List<SpeakerDevice>, String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val stableIds = managedSpeakers.map { it.id }
-    var selectedIds by remember(stableIds) {
-        mutableStateOf(
-            if (unpairedIds.isNotEmpty()) unpairedIds else stableIds.toSet()
-        )
-    }
-    var pin by rememberSaveable { mutableStateOf("") }
+    val completed = results.isNotEmpty() && results.all { it.paired }
+    val failedIds = results.filterNot { it.paired }.map { it.id }.toSet()
+    val eligible = if (results.isEmpty()) unpairedIds else unpairedIds.intersect(failedIds)
+    var excluded by remember(results) { mutableStateOf(emptySet<String>()) }
+    val chosen = managedSpeakers.filter { it.id in eligible && it.id !in excluded }
+    var pin by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text("Pair Multiple Speakers") },
+        title = {
+            Text(when {
+                busy -> "Pairing speakers…"
+                results.isNotEmpty() -> "Paired ${results.count { it.paired }} of ${results.size}"
+                else -> "Speaker setup"
+            })
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "Enter the 8-digit Management PIN once to pair all checked speakers (factory default: 12345678).",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                OutlinedTextField(
-                    value = pin,
-                    onValueChange = { pin = it.filter { ch -> ch in '0'..'9' }.take(8) },
-                    label = { Text("8-digit Management PIN") },
-                    singleLine = true,
-                    enabled = !busy,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
-                ) {
-                    managedSpeakers.forEach { sp ->
-                        val checked = sp.id in selectedIds
-                        val needsPair = sp.id in unpairedIds
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Checkbox(
-                                checked = checked,
-                                enabled = !busy,
-                                onCheckedChange = { isChecked ->
-                                    selectedIds = if (isChecked) selectedIds + sp.id else selectedIds - sp.id
-                                }
-                            )
-                            Text(
-                                text = if (needsPair) "${sp.name} (Pair needed)" else "${sp.name} (Paired)",
-                                style = MaterialTheme.typography.bodyMedium
-                            )
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                results.forEach { result ->
+                    Text("${result.name} · ${result.message}",
+                        color = if (result.paired) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+                }
+                if (!busy && !completed) {
+                    if (results.isEmpty()) {
+                        Text("New speaker? Join its temporary open Lithe-Setup Wi-Fi, finish network setup, then reconnect to your home Wi-Fi. Only use setup mode in a trusted space.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (eligible.isNotEmpty()) {
+                        Text("Choose rooms with the same management PIN. Home Assistant pairs separately.")
+                        OutlinedTextField(
+                            value = pin,
+                            onValueChange = { pin = it.filter { ch -> ch in '0'..'9' }.take(8) },
+                            label = { Text("8-digit management PIN") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else if (managedSpeakers.isEmpty()) {
+                        Text("Waiting for speakers on this network…")
+                    } else if (results.isEmpty()) {
+                        Text("All discovered speakers are paired.")
+                    }
+                    managedSpeakers.filter { results.isEmpty() || it.id in eligible }.forEach { sp ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (sp.id in eligible) {
+                                Checkbox(checked = sp.id !in excluded, onCheckedChange = {
+                                    excluded = if (it) excluded - sp.id else excluded + sp.id
+                                })
+                            }
+                            Text(if (sp.id in unpairedIds) sp.name else "${sp.name} · Paired")
                         }
                     }
-                }
-                if (!statusMessage.isNullOrBlank()) {
-                    Text(
-                        text = statusMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    Text("To unpair, open the room’s controls and choose Unpair this phone.",
+                        style = MaterialTheme.typography.bodySmall)
                 }
             }
         },
         confirmButton = {
-            Button(
-                onClick = {
-                    val chosen = managedSpeakers.filter { it.id in selectedIds }
+            if (!busy && (completed || eligible.isEmpty())) {
+                Button(onClick = onDismiss) { Text("Done") }
+            } else {
+                Button(enabled = !busy && chosen.isNotEmpty() && pin.length == 8, onClick = {
                     onPairSelected(chosen, pin)
-                },
-                enabled = !busy && selectedIds.isNotEmpty() && pin.length == 8
-            ) {
-                Text(if (busy) "Pairing..." else "Pair (${selectedIds.size})")
+                    pin = ""
+                }) { Text(pairingLabel(busy, chosen.size, results)) }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) { Text("Close") }
+            if (!busy && !completed && eligible.isNotEmpty()) {
+                TextButton(onClick = onDismiss) { Text("Close") }
+            }
         }
     )
 }

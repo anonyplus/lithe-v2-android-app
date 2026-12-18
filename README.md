@@ -30,14 +30,15 @@ Instead of relying on vendor cloud accounts or legacy cleartext discovery, `lith
 1. **Zero-Conf Discovery & Pinned TLS 1.3 Pairing (`MdnsDiscoveryManager`, `HapPairingSession`):**
    - Automatically discovers speakers via `_lithe-speaker._tcp.local.` and `_airplay._tcp.local.`.
    - Pins each speaker's ECDSA P-256 certificate fingerprint (Trust-On-First-Use) and pairs with its **8-digit Management PIN** (factory default on fresh/reset units: **`12345678`**).
-   - Tokens are stored locally on your phone; you never need an external cloud login.
+   - Pairing shows results per room and lets you retry failed rooms. **Unpair this phone** revokes the saved management grant on the speaker. **Forget on phone** only removes the local login, including for older pairings that lack a grant ID.
 2. **Multi-Room Phone Audio Casting (`CastService`, `PlaybackCaptureSource`, `NtpTimingServer`):**
-   - Captures internal Android media audio (Android 10+ / API 29+) and encodes/streams **AirPlay 2 / ALAC** in sync to one or multiple speakers simultaneously, with a unified **Group Volume** controller plus per-room sliders.
+   - Captures internal Android media audio (Android 10+ / API 29+) and encodes/streams **AirPlay 2 / ALAC** to one or more speakers using a common buffer delay and individual timing trims, with a unified **Group Volume** controller plus per-room sliders.
 3. **Multi-Room Push-to-Talk Intercom (`Aes67PttStreamer`, `VoiceGate`):**
    - Low-latency live microphone broadcast over **AES67 RTP (`0.0.0.0:5004`)** to all speakers or custom-selected target rooms.
+   - Sensitivity controls which words open the gate. Damping reduces sound in pauses. Voice level affects all targets. Each room has separate volume settings for phone announcements and an external AES67 microphone.
 4. **Full Hardware & DSP Controls (`ControlsTab.kt`):**
-   - **Audio & EQ:** Hardware master volume & dual-mono/linked channel balance, Bass, Treble, Loudness, Low Latency mode, and Mute.
-   - **Night Mode:** Toggles speaker LED shutoff cleanly across the REST API and MCU.
+   - **Audio & EQ:** Adjust room volume and channel balance. Choose Normal for bass, mid and treble sliders with a live curve. Conflicting playback and amplifier readings appear as unconfirmed.
+   - **Night Mode:** Takes priority over Loudness. Turning the mode off restores the saved EQ.
    - **Input Toggles & Security:** Enable/disable AirPlay, Bluetooth (including Bluetooth pairing toggle & PIN), AUX inputs, and AirPlay passwords.
    - **Admin Mode & SSH:** Set/unlock the speaker's **Admin Password**, toggle on-device **SSH (`dropbear :22`)**, rotate the 8-digit Management PIN, rename rooms, update Wi-Fi / `Lithe-Setup-XXXX` onboarding, or trigger Software Reset / Reboot / 10s Factory Reset.
 5. **Android Quick Settings Tile (`CastQuickTileService` & `QuickPickerActivity`):**
@@ -45,19 +46,23 @@ Instead of relying on vendor cloud accounts or legacy cleartext discovery, `lith
 
 ---
 
+## App updates
+
+[Download the latest APK](https://github.com/anonyplus/lithe-v2-android-app/releases/latest). Startup checks are enabled by default. In Settings, turn off **Check for updates on startup** to check manually. The app asks before installing.
+
 ## Build Requirements & Instructions
 
 - **Android Studio / Gradle:** Targets Android SDK 35 (`compileSdk = 35`, `minSdk = 29`, `applicationId = com.homeinfra.airplay2caster`).
-- Create a `local.properties` file pointing `sdk.dir` to your local Android SDK installation (excluded from git), then build a debug APK:
+- Create a `local.properties` file pointing `sdk.dir` to your local Android SDK installation (excluded from git), then use Gradle 8.10.2 with JDK 17 to build a debug APK.
 
 ```bash
-./gradlew assembleDebug
+gradle :app:assembleDebug
 ```
 
 On Windows PowerShell:
 
 ```powershell
-.\gradlew.bat assembleDebug
+gradle.bat :app:assembleDebug
 ```
 
 Install the generated APK (`app/build/outputs/apk/debug/app-debug.apk`) via ADB or directly on Android 10+ devices.

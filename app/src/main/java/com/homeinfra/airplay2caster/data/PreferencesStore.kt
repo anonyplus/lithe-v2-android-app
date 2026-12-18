@@ -129,6 +129,28 @@ internal fun mergeReorderedSpeakerOrder(
 private val Context.dataStore by preferencesDataStore(name = "airplay2_caster_prefs")
 
 class PreferencesStore(private val context: Context) {
+    val autoCheckUpdates = context.dataStore.data.map {
+        it[booleanPreferencesKey("auto_check_updates")] ?: true
+    }
+
+    suspend fun saveAutoCheckUpdates(enabled: Boolean) {
+        context.dataStore.edit { it[booleanPreferencesKey("auto_check_updates")] = enabled }
+    }
+
+    val micDamping = context.dataStore.data.map {
+        (it[intPreferencesKey("mic_damping")] ?: 95).coerceIn(0, 100)
+    }
+    val micLevel = context.dataStore.data.map {
+        (it[intPreferencesKey("mic_level")] ?: 100).coerceIn(0, 200)
+    }
+
+    suspend fun saveMicDamping(value: Int) {
+        context.dataStore.edit { it[intPreferencesKey("mic_damping")] = value.coerceIn(0, 100) }
+    }
+    suspend fun saveMicLevel(value: Int) {
+        context.dataStore.edit { it[intPreferencesKey("mic_level")] = value.coerceIn(0, 200) }
+    }
+
     val micSensitivity: Flow<Int> = context.dataStore.data.map {
         (it[intPreferencesKey("mic_sensitivity")] ?: 50).coerceIn(0, 100)
     }
@@ -187,16 +209,30 @@ class PreferencesStore(private val context: Context) {
         context.dataStore.data.map { it[stringPreferencesKey("speakerd_token_$deviceId")] ?: "" }
 
     suspend fun saveSpeakerdToken(deviceId: String, token: String) {
-        context.dataStore.edit { it[stringPreferencesKey("speakerd_token_$deviceId")] = token.trim() }
+        context.dataStore.edit { it[stringPreferencesKey("speakerd_token_$deviceId")] = token.trim()
+            it.remove(stringPreferencesKey("speakerd_grant_$deviceId")) }
     }
 
     fun observeManagementPinning(deviceId: String): Flow<String?> =
         context.dataStore.data.map { it[stringPreferencesKey("speakerd_fingerprint_$deviceId")] }
 
-    suspend fun saveManagementCredential(deviceId: String, fingerprint: String, token: String) {
+    suspend fun saveManagementCredential(deviceId: String, fingerprint: String, token: String, tokenId: String) {
         context.dataStore.edit {
             it[stringPreferencesKey("speakerd_fingerprint_$deviceId")] = fingerprint
             it[stringPreferencesKey("speakerd_token_$deviceId")] = token
+            it[stringPreferencesKey("speakerd_grant_$deviceId")] = tokenId
+            it.remove(stringPreferencesKey("speakerd_admin_token_$deviceId"))
+        }
+    }
+
+    suspend fun grantId(deviceId: String) =
+        context.dataStore.data.first()[stringPreferencesKey("speakerd_grant_$deviceId")]
+
+    suspend fun forgetManagement(deviceId: String) {
+        context.dataStore.edit {
+            for (key in listOf("token", "grant", "admin_token", "fingerprint")) {
+                it.remove(stringPreferencesKey("speakerd_${key}_$deviceId"))
+            }
         }
     }
 

@@ -29,12 +29,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Streams the phone microphone as 44.1 kHz stereo L16 RTP (PT=96) to
  * selected speakers using the replacement receiver's phone intercom format.
  * Emits a 320ms paced silent pre-roll followed by an RTP Marker packet so
- * every selected room releases AirPlay/BT/Cast and opens playback in tight sync.
+ * receivers can prime their local buffers before speech begins.
  */
 class Aes67PttStreamer(private val appContext: Context? = null) {
     private val active = AtomicBoolean(false)
     @Volatile var micSensitivity: Int = 50
         set(value) { field = value.coerceIn(0, 100) }
+    @Volatile var micLevel: Int = 100
+    @Volatile var micDamping: Int = 95
     private var thread: Thread? = null
 
     private val _status = MutableStateFlow("Ready - tap to talk")
@@ -157,7 +159,7 @@ class Aes67PttStreamer(private val appContext: Context? = null) {
 
                 val readBuf = ByteArray(pcmBytes)
                 val rtpBuf = ByteArray(12 + pcmBytes * 2) // 44.1 kHz stereo S16BE (1420 bytes)
-                val targetPackets = resolved.map { (addr, port) ->
+                val targetPackets = resolved.distinct().map { (addr, port) ->
                     DatagramPacket(rtpBuf, rtpBuf.size, addr, port)
                 }
                 val headerBb = ByteBuffer.wrap(rtpBuf, 0, 12).order(ByteOrder.BIG_ENDIAN)
@@ -172,9 +174,15 @@ class Aes67PttStreamer(private val appContext: Context? = null) {
                 // Send 40 paced silent pre-roll packets (~320 ms) so all rooms finish tearing down
                 // AirPlay/Bluetooth/Cast and enter AES67 standby before live voice begins.
                 java.util.Arrays.fill(rtpBuf, 12, rtpBuf.size, 0.toByte())
-                val preRollStartNs = System.nanoTime()
-                val packetPeriodNs = 7_981_859L
+                val pace = PacketPacer(samplesPerPacket, sampleRate)
+                fun waitForPacket() {
+                    val remaining = pace.next(System.nanoTime()) - System.nanoTime()
+                    if (remaining > 0) {
+                        Thread.sleep(remaining / 1_000_000, (remaining % 1_000_000).toInt())
+                    }
+                }
                 for (preIdx in 0 until 40) {
+                    waitForPacket()
                     if (!active.get()) break
                     headerBb.position(0)
                     headerBb.put(0x80.toByte())
@@ -186,18 +194,13 @@ class Aes67PttStreamer(private val appContext: Context? = null) {
                     for (pkt in targetPackets) {
                         runCatching { udp.send(pkt) }
                     }
-                    val nextTickNs = preRollStartNs + (preIdx + 1) * packetPeriodNs
-                    val sleepMs = (nextTickNs - System.nanoTime()) / 1_000_000L
-                    if (sleepMs > 0) {
-                        Thread.sleep(sleepMs)
-                    }
+
                 }
 
                 // Drain any mic samples accumulated during pre-roll so live voice has zero extra latency.
-                while (active.get() && preRollStartNs > 0L) {
+                while (active.get()) {
                     val avail = runCatching {
-                        val b = ByteArray(pcmBytes)
-                        record.read(b, 0, b.size, AudioRecord.READ_NON_BLOCKING)
+                        record.read(readBuf, 0, pcmBytes, AudioRecord.READ_NON_BLOCKING)
                     }.getOrDefault(0)
                     if (avail <= 0) break
                 }
@@ -236,11 +239,11 @@ class Aes67PttStreamer(private val appContext: Context? = null) {
                         val rms = sqrt(sumSq / samplesPerPacket)
                         // 2. Smooth noise gate: close between words to stop room reverb loop.
                         val gateGain = voiceGate.gainFor(rms, micSensitivity,
-                            samplesPerPacket * 1000.0 / sampleRate)
+                            samplesPerPacket * 1000.0 / sampleRate, micDamping) * micLevel.coerceIn(0, 200) / 100.0
 
                         val ptByte = if (needSyncMarker) {
                             needSyncMarker = false
-                            (0x80 or 96).toByte() // Marker=1 signals simultaneous multi-room start
+                            (0x80 or 96).toByte() // End of pre-roll for the phone receiver
                         } else {
                             96.toByte()
                         }
@@ -269,13 +272,17 @@ class Aes67PttStreamer(private val appContext: Context? = null) {
                             rtpBuf[j++] = msb
                             rtpBuf[j++] = lsb
                         }
+                        waitForPacket()
+                        if (!active.get()) break
+                        var sent = 0
                         for (pkt in targetPackets) {
-                            runCatching { udp.send(pkt) }
+                            if (runCatching { udp.send(pkt) }.isSuccess) sent++
                         }
+                        check(sent > 0) { "Could not send to any selected speaker" }
                         val count = _packetsSent.value + 1L
                         _packetsSent.value = count
                         if (count % 20L == 0L) {
-                            _status.value = "Transmitting to ${resolved.size} speaker(s) | $count pkts"
+                            _status.value = "Sending to $sent of ${targets.size} speaker(s)"
                         }
                     }
                 }

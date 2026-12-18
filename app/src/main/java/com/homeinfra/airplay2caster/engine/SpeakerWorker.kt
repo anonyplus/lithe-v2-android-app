@@ -74,7 +74,6 @@ class SpeakerWorker(
                     val session = establishSession(sock.localPort, pin, initialVolume)
                     hasPlayed = true
                     retryMs = 500L
-                    onStateChange(device.id, ConnectionState.PLAYING, "Synced")
 
                     runActiveSession(sock, targetAddr, session, initialVolume)
                 } catch (ce: CancellationException) {
@@ -242,7 +241,7 @@ class SpeakerWorker(
                 var hasSentFrame = false
                 var seq = 1
                 var audioNonceCounter = 0L
-                var lastSyncMs = 0L
+                var lastSyncNs: Long? = null
                 var lastTrimMs = currentTrimMs
                 var udpFailStreak = 0
                 val maxLagFrames = minOf(24, ringBuffer.capacityFrames - 4)
@@ -252,6 +251,7 @@ class SpeakerWorker(
                     val latestFrame = ringBuffer.latestFrameIndex()
                     if (latestFrame - nextFrame > maxLagFrames) {
                         nextFrame = (latestFrame - 2L).coerceAtLeast(0L)
+                        lastSyncNs = null
                     }
 
                     var sentInTick = 0
@@ -315,13 +315,18 @@ class SpeakerWorker(
                         }
                         lastSentFrame = currentIdx
                         lastCaptureNano = captureNanoOut[0]
-                        hasSentFrame = true
+                        if (!hasSentFrame && udpFailStreak == 0) {
+                            onStateChange(device.id, ConnectionState.PLAYING, "Streaming")
+                            hasSentFrame = true
+                        }
                         sentInTick++
                     }
 
-                    val nowMs = System.currentTimeMillis()
+                    val nowNs = System.nanoTime()
                     val trimMs = currentTrimMs
-                    if (hasSentFrame && session.controlPort > 0 && (trimMs != lastTrimMs || nowMs - lastSyncMs >= 1000L)) {
+                    val previousSync = lastSyncNs
+                    if (hasSentFrame && session.controlPort > 0 &&
+                        (previousSync == null || trimMs != lastTrimMs || nowNs - previousSync >= 500_000_000L)) {
                         synchronized(udpSendLock) {
                             runCatching {
                                 syncBroadcaster.sendSyncPacket(
@@ -331,12 +336,13 @@ class SpeakerWorker(
                                     currentFrame = lastSentFrame,
                                     baseDelayMs = 350,
                                     speakerTrimMs = trimMs,
-                                    frameCaptureNano = lastCaptureNano
+                                    frameCaptureNano = lastCaptureNano,
+                                    first = lastSyncNs == null
                                 )
+                                lastSyncNs = nowNs
+                                lastTrimMs = trimMs
                             }
                         }
-                        lastSyncMs = nowMs
-                        lastTrimMs = trimMs
                     }
 
                     fatalControlError.get()?.let { throw it }

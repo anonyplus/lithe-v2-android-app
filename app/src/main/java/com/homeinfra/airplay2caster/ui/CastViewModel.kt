@@ -66,6 +66,11 @@ class CastViewModel(application: Application) : AndroidViewModel(application) {
     val speakerGroups: StateFlow<List<SpeakerGroup>> = prefs.observeSpeakerGroups()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val autoCheckUpdates = prefs.autoCheckUpdates
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        viewModelScope.launch { prefs.saveAutoCheckUpdates(enabled) }
+    }
+
     val quickNotificationEnabled: StateFlow<Boolean> = prefs.observeQuickNotificationEnabled()
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
@@ -149,6 +154,8 @@ class CastViewModel(application: Application) : AndroidViewModel(application) {
                 QuickNotificationHelper.sync(getApplication(), enabled)
             }
         }
+        viewModelScope.launch { prefs.micLevel.collect { pttStreamer.micLevel = it } }
+        viewModelScope.launch { prefs.micDamping.collect { pttStreamer.micDamping = it } }
         viewModelScope.launch { prefs.micSensitivity.collect { pttStreamer.micSensitivity = it } }
         viewModelScope.launch {
             pttStreamer.status.collect {
@@ -160,7 +167,7 @@ class CastViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         discoveryManager.startScanning()
-        checkForAppUpdate(manual = false)
+        viewModelScope.launch { if (autoCheckUpdates.first()) checkForAppUpdate(manual = false) }
         viewModelScope.launch(Dispatchers.IO) {
             discoveryManager.speakers.collect { list ->
                 val missingIds = list.mapNotNull { dev ->
